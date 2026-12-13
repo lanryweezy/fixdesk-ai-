@@ -247,5 +247,138 @@ describe('FixDesk Multi-Tenant Server End-to-End Integration', () => {
 
     adminWs.close();
     deviceWs.close();
+
+    // 10. Phase 3: Cross-Platform Remediation Playbook + Safe Computer-Use Step Planner
+    const playbooksRes = await api('/api/playbooks', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(playbooksRes.status).toBe(200);
+    expect(playbooksRes.body.length).toBeGreaterThanOrEqual(3);
+
+    const runPbRes = await api(`/api/devices/${deviceId}/playbooks/pb-net-diag/run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(runPbRes.status).toBe(201);
+    expect(runPbRes.body.queued.length).toBe(3);
+
+    const cuRes = await api('/api/ai/computer-use-step', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ goal: 'My VPN and DNS are not resolving', platform: 'win32' }),
+    });
+    expect(cuRes.status).toBe(200);
+    expect(cuRes.body.requiresApproval).toBe(true);
+    expect(cuRes.body.action).toBe('run_playbook');
+    expect(cuRes.body.playbookId).toBe('pb-net-diag');
+
+    // 11. Phase 3: Semantic RAG Knowledge Base Search & Grounded AI Chat
+    const kbCreate1 = await api('/api/solutions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        problemDescription: 'Corporate WireGuard VPN tunnel drops on Windows 11',
+        solutionDescription: 'Flush DNS cache and reset the WireGuard network adapter.',
+        tags: ['vpn', 'wireguard', 'dns'],
+      }),
+    });
+    expect(kbCreate1.status).toBe(201);
+
+    await api('/api/solutions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        problemDescription: 'Office laser printer paper jam on tray 2',
+        solutionDescription: 'Open rear cover and pull jammed sheet slowly.',
+        tags: ['printer', 'hardware'],
+      }),
+    });
+
+    const ragSearch = await api('/api/solutions/semantic-search', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+      body: JSON.stringify({ query: 'wireguard vpn adapter keeps dropping' }),
+    });
+    expect(ragSearch.status).toBe(200);
+    expect(ragSearch.body[0].id).toBe(kbCreate1.body.id);
+
+    const groundedChat = await api('/api/ai/chat', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+      body: JSON.stringify({ message: 'My wireguard vpn tunnel keeps dropping on windows' }),
+    });
+    expect(groundedChat.status).toBe(200);
+    expect(groundedChat.body.sources.length).toBeGreaterThanOrEqual(1);
+    expect(groundedChat.body.reply).toContain('WireGuard');
+
+    // 12. Phase 3: Real OIDC SSO Config + SCIM 2.0 User Provisioning & Deprovisioning
+    const ssoSave = await api('/api/org/sso', {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        issuerUrl: 'https://login.microsoftonline.com/tenant-id/v2.0',
+        clientId: 'fixdesk-enterprise-client',
+        authorizationEndpoint: 'https://login.microsoftonline.com/tenant-id/oauth2/v2.0/authorize',
+        tokenEndpoint: 'https://login.microsoftonline.com/tenant-id/oauth2/v2.0/token',
+        allowedDomains: ['acme.test'],
+        enabled: true,
+      }),
+    });
+    expect(ssoSave.status).toBe(200);
+
+    const ssoInit = await api(`/api/auth/sso/${regA.body.organization.id}/login?mode=json`);
+    expect(ssoInit.status).toBe(200);
+    expect(ssoInit.body.authorizeUrl).toContain('code_challenge_method=S256');
+    expect(ssoInit.body.authorizeUrl).toContain('client_id=fixdesk-enterprise-client');
+
+    const scimTokRes = await api('/api/org/scim-token/rotate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(scimTokRes.status).toBe(200);
+    const scimToken = scimTokRes.body.scimToken as string;
+
+    const scimCreate = await api('/scim/v2/Users', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${scimToken}` },
+      body: JSON.stringify({
+        userName: 'scim.user@acme.test',
+        displayName: 'SCIM Synced User',
+      }),
+    });
+    expect(scimCreate.status).toBe(201);
+    const scimUserId = scimCreate.body.id as string;
+
+    const scimList = await api('/scim/v2/Users', {
+      headers: { Authorization: `Bearer ${scimToken}` },
+    });
+    expect(scimList.status).toBe(200);
+    expect(scimList.body.Resources.some((u: any) => u.userName === 'scim.user@acme.test')).toBe(true);
+
+    const scimDelete = await api(`/scim/v2/Users/${scimUserId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${scimToken}` },
+    });
+    expect(scimDelete.status).toBe(204);
+
+    // 13. Phase 3: Enterprise Outbound Integrations CRUD
+    const intCreate = await api('/api/org/integrations', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        type: 'slack',
+        name: '#it-support',
+        endpointUrl: 'https://hooks.slack.com/services/T000/B000/XXX',
+      }),
+    });
+    expect(intCreate.status).toBe(201);
+    const intList = await api('/api/org/integrations', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(intList.body.length).toBe(1);
+    await api(`/api/org/integrations/${intCreate.body.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
   });
 });

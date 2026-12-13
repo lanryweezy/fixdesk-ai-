@@ -10,6 +10,7 @@ import {
 } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import { TeamDeployment } from './TeamDeployment';
+import { EnterpriseIntegrations } from './EnterpriseIntegrations';
 import type { FixDeskApiClient, AuthSession, AuthOrganization } from '../services/apiClient';
 
 interface SettingsProps {
@@ -382,12 +383,18 @@ export const Settings: React.FC<SettingsProps> = ({
       </Card>
 
       {apiClient && authSession && (
-        <TeamDeployment
-          apiClient={apiClient}
-          organization={authSession.organization}
-          isOrgAdmin={authSession.user.role === 'org_admin'}
-          onOrganizationUpdated={(org) => onOrganizationUpdated?.(org)}
-        />
+        <>
+          <TeamDeployment
+            apiClient={apiClient}
+            organization={authSession.organization}
+            isOrgAdmin={authSession.user.role === 'org_admin'}
+            onOrganizationUpdated={(org) => onOrganizationUpdated?.(org)}
+          />
+          <EnterpriseIntegrations
+            apiClient={apiClient}
+            isOrgAdmin={authSession.user.role === 'org_admin'}
+          />
+        </>
       )}
 
       <Card className="p-0 overflow-hidden">

@@ -29,6 +29,7 @@ import type {
 import { TicketStatus } from '../types';
 import { getAllowedCommands, parseAndValidateCommand, scrubPII } from './commandSecurity';
 import { EndpointAgentSync } from './agentSync';
+import { createInputDriver } from './inputDriver';
 
 const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const AIOPS_COOLDOWN_MS = 15 * 60 * 1000;
@@ -1501,18 +1502,24 @@ ipcMain.handle(
   }
 );
 
-// --- Remote Input Handlers (safe no-op until modern OS input driver is attached) ---
+const inputDriver = createInputDriver();
+
+// --- Remote Input Handlers (pluggable OS input driver; safe view-only default) ---
 
 ipcMain.on('robot-mouse-move', (_event, coords) => {
-  console.debug('[RemoteInput] Mouse move received (native input driver disabled):', coords);
+  if (coords && typeof coords.x === 'number' && typeof coords.y === 'number') {
+    void inputDriver.execute({ type: 'move', x: coords.x, y: coords.y });
+  }
 });
 
 ipcMain.on('robot-mouse-click', () => {
-  console.debug('[RemoteInput] Mouse click received (native input driver disabled).');
+  void inputDriver.execute({ type: 'click' });
 });
 
 ipcMain.on('robot-key-tap', (_event, key) => {
-  console.debug('[RemoteInput] Key tap received (native input driver disabled):', key);
+  if (typeof key === 'string') {
+    void inputDriver.execute({ type: 'key', key });
+  }
 });
 
 app.whenReady().then(initDatabase).then(() => {

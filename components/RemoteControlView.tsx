@@ -4,6 +4,8 @@ import { RecordedAction, Solution } from '../types';
 import { SaveSolutionModal } from './SaveSolutionModal';
 import { Card } from './common/Card';
 import { useToast } from '../services/ToastContext';
+import { getActiveApiClient } from '../services/apiClientRef';
+import { backend } from '../services/backend';
 import {
   SpinnerIcon,
   VideoCameraIcon,
@@ -16,9 +18,7 @@ interface RemoteControlViewProps {
   ticketId?: string;
 }
 
-const PEER_ICE_CONFIG = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-};
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
 export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }) => {
   const { addToast } = useToast();
@@ -29,13 +29,65 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [isRecording, setIsRecording] = useState(false);
   const [recordedActions, setRecordedActions] = useState<RecordedAction[]>([]);
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
+  const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const [remotePeerUserId, setRemotePeerUserId] = useState<string | undefined>(undefined);
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
 
+  const apiClient = getActiveApiClient();
+  const isCloudMode = Boolean(apiClient);
+
   useEffect(() => {
-    if (!ticketId || isConnected || offer) return;
+    if (!apiClient) return;
+    apiClient
+      .getIceServers()
+      .then((res) => {
+        if (res.iceServers?.length) setIceServers(res.iceServers);
+      })
+      .catch(() => {});
+
+    const offSignal = apiClient.on('remote:signal', (payload) => {
+      if (ticketId && payload.ticketId && payload.ticketId !== ticketId) return;
+      if (payload.signal?.type === 'offer') {
+        const offerJson = JSON.stringify(payload.signal);
+        setOffer(offerJson);
+        setRemotePeerUserId(payload.fromUserId);
+        addToast('Received live WebRTC offer from user', 'success');
+      } else if (peerRef.current && payload.signal) {
+        try {
+          peerRef.current.signal(payload.signal);
+        } catch {
+          // Ignore duplicate ICE/SDP frames
+        }
+      }
+    });
+
+    const offConsent = apiClient.on('remote:consent', (payload) => {
+      if (payload.accepted) {
+        addToast('User accepted remote session. Waiting for stream offer...', 'success');
+      } else {
+        addToast('User declined remote session request.', 'error');
+      }
+    });
+
+    const offEnd = apiClient.on('remote:end', () => {
+      if (peerRef.current) peerRef.current.destroy();
+      setIsConnected(false);
+      addToast('Remote session ended by peer.', 'info');
+    });
+
+    return () => {
+      offSignal();
+      offConsent();
+      offEnd();
+    };
+  }, [apiClient, ticketId, addToast]);
+
+  // Standalone local fallback polling
+  useEffect(() => {
+    if (isCloudMode || !ticketId || isConnected || offer) return;
     setIsPolling(true);
     const interval = setInterval(async () => {
       const session = await window.electronAPI.getRemoteSession(ticketId);
@@ -50,26 +102,33 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       clearInterval(interval);
       setIsPolling(false);
     };
-  }, [ticketId, isConnected, offer, addToast]);
+  }, [isCloudMode, ticketId, isConnected, offer, addToast]);
 
   const handleAcceptOffer = () => {
     try {
       const peer = new Peer({
         initiator: false,
         trickle: false,
-        config: PEER_ICE_CONFIG,
+        config: { iceServers },
       });
 
       peer.on('signal', async (data) => {
         const answerStr = JSON.stringify(data);
         setAnswer(answerStr);
-        if (ticketId) {
+        if (apiClient) {
+          apiClient.sendRealtime('remote:signal', {
+            ticketId,
+            toUserId: remotePeerUserId,
+            signal: data,
+          });
+          addToast('WebRTC answer relayed automatically via server', 'success');
+        } else if (ticketId) {
           await window.electronAPI.upsertRemoteSession({
             ticketId,
             answer: answerStr,
             updatedAt: new Date().toISOString(),
           });
-          addToast('Answer saved for user session', 'success');
+          addToast('Answer saved for local session', 'success');
         }
       });
 
@@ -122,15 +181,13 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
     const handleMouseMove = (e: MouseEvent) => {
       const { left, top, width, height } = view.getBoundingClientRect();
-      const x = (e.clientX - left) / width;
-      const y = (e.clientY - top) / height;
-      sendCommand('robot-mouse-move', { x, y });
+      sendCommand('robot-mouse-move', {
+        x: (e.clientX - left) / width,
+        y: (e.clientY - top) / height,
+      });
     };
 
-    const handleClick = () => {
-      sendCommand('robot-mouse-click', null);
-    };
-
+    const handleClick = () => sendCommand('robot-mouse-click', null);
     const handleKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       sendCommand('robot-key-tap', e.key);
@@ -155,8 +212,8 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           ? `[Ticket: ${ticketId}] ${solutionData.problemDescription}`
           : solutionData.problemDescription,
       };
-      await window.electronAPI.createSolution(finalSolutionData);
-      addToast('Solution saved successfully', 'success');
+      await backend.createSolution(finalSolutionData);
+      addToast('Solution saved to Knowledge Base', 'success');
     } catch (error) {
       addToast(`Error saving solution: ${(error as Error).message}`, 'error');
     }
@@ -176,7 +233,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 Live Remote Session
               </h2>
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                Viewing Remote Screen
+                {isCloudMode ? 'Server-Signaled WebRTC (STUN/TURN)' : 'Local P2P Session'}
               </p>
             </div>
           </div>
@@ -208,6 +265,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
             <button
               onClick={() => {
+                apiClient?.sendRealtime('remote:end', { toUserId: remotePeerUserId });
                 if (peerRef.current) peerRef.current.destroy();
                 setIsConnected(false);
               }}
@@ -249,12 +307,15 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     <div className="max-w-5xl mx-auto space-y-6">
       <div>
         <h1 className="text-3xl font-bold text-slate-800 dark:text-slate-100">
-          Accept Remote Session
+          Remote Support Viewer
         </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          {isCloudMode
+            ? 'Connected to FixDesk Signaling Hub. Offers from users appear automatically once they grant consent.'
+            : 'Standalone mode: paste a peer WebRTC offer below to connect.'}
+        </p>
         {ticketId && (
-          <p className="text-sm text-brand-primary font-semibold mt-1">
-            Linked Ticket: {ticketId}
-          </p>
+          <p className="text-sm text-brand-primary font-semibold mt-1">Linked Ticket: {ticketId}</p>
         )}
       </div>
 
@@ -272,19 +333,16 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           {isPolling ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center space-y-4 py-10">
               <SpinnerIcon className="w-10 h-10 text-brand-primary animate-spin" />
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-slate-700 dark:text-slate-200 uppercase tracking-widest">
-                  Waiting for User
-                </p>
-                <p className="text-xs text-slate-500">
-                  Listening for a screen share offer from the ticket session.
-                </p>
-              </div>
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-200 uppercase tracking-widest">
+                Waiting for User
+              </p>
             </div>
-          ) : !offer || !ticketId ? (
+          ) : !offer ? (
             <div className="space-y-4 flex-1">
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Paste the user&apos;s WebRTC offer string below to generate a response.
+                {isCloudMode
+                  ? 'Listening over WebSockets for an incoming screen-share offer, or paste one manually below.'
+                  : "Paste the user's WebRTC offer string below to generate a response."}
               </p>
               <textarea
                 value={offer}
@@ -297,7 +355,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 disabled={!offer || Boolean(answer)}
                 className="w-full py-3 bg-brand-primary hover:bg-brand-secondary text-white font-bold rounded-xl shadow-lg transition-all disabled:bg-slate-300 disabled:shadow-none"
               >
-                Process Offer &amp; Generate Answer
+                Process Offer &amp; Connect
               </button>
             </div>
           ) : (
@@ -310,7 +368,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   Offer Received
                 </p>
                 <p className="text-xs text-slate-500">
-                  The connection offer is ready to establish.
+                  Ready to establish encrypted WebRTC screen session.
                 </p>
               </div>
               <button
@@ -330,14 +388,14 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <ShieldCheckIcon className="w-5 h-5" />
             </div>
             <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">
-              2. Handshake Answer
+              2. Handshake Status
             </h2>
           </div>
 
           {answer ? (
             <div className="space-y-4 flex-1">
               <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">
-                Response String
+                {isCloudMode ? 'Answer Relayed Automatically' : 'Response String'}
               </p>
               <textarea
                 readOnly
@@ -345,37 +403,28 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 className="w-full h-32 p-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-mono text-[10px] text-slate-500 resize-none focus:outline-none"
                 onClick={(e) => (e.target as HTMLTextAreaElement).select()}
               />
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(answer);
-                  addToast('Copied response to clipboard', 'success');
-                }}
-                className="w-full py-3 bg-slate-800 text-white font-bold rounded-xl hover:bg-slate-900 transition-all text-xs"
-              >
-                Copy Response String
-              </button>
+              {!isCloudMode && (
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(answer);
+                    addToast('Copied response to clipboard', 'success');
+                  }}
+                  className="w-full py-3 bg-slate-800 text-white font-bold rounded-xl hover:bg-slate-900 transition-all text-xs"
+                >
+                  Copy Response String
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-10 opacity-40">
               <ShieldCheckIcon className="w-12 h-12 text-slate-300 mb-4" />
               <p className="text-sm font-medium text-slate-400">
-                Response string will appear after processing the offer.
+                ICE Servers Configured: {iceServers.length}
               </p>
             </div>
           )}
         </Card>
       </div>
-
-      <Card className="bg-slate-50 dark:bg-slate-900/50 border-dashed border-2">
-        <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 mb-2">
-          P2P Session Note
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          Manual offer/answer exchange works over peer-to-peer WebRTC (STUN). Connecting across
-          strict corporate NATs or firewalls requires deploying a central signaling and TURN relay
-          server.
-        </p>
-      </Card>
     </div>
   );
 };

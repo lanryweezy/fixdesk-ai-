@@ -377,4 +377,71 @@ export class FixDeskApiClient {
       body: JSON.stringify({ prompt, history, videoBase64 }),
     });
   }
+
+  // Playbooks, Computer Use & Semantic RAG
+  listPlaybooks() {
+    return this.request<
+      Array<{ id: string; name: string; category: string; description: string; risk: string }>
+    >('/api/playbooks');
+  }
+  runPlaybook(deviceId: string, playbookId: string) {
+    return this.request<{ playbook: string; queued: DeviceCommandRecord[] }>(
+      `/api/devices/${encodeURIComponent(deviceId)}/playbooks/${encodeURIComponent(playbookId)}/run`,
+      { method: 'POST' }
+    );
+  }
+  semanticSearchSolutions(query: string, topK = 5) {
+    return this.request<Array<Solution & { relevanceScore?: number }>>(
+      '/api/solutions/semantic-search',
+      { method: 'POST', body: JSON.stringify({ query, topK }) }
+    );
+  }
+
+  // Enterprise SSO, SCIM & Integrations
+  getSsoConfig() {
+    return this.request<any>('/api/org/sso');
+  }
+  saveSsoConfig(payload: any) {
+    return this.request<any>('/api/org/sso', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+  discoverSso(issuerUrl: string) {
+    return this.request<{ ok: boolean; metadata?: any; error?: string }>('/api/org/sso/discover', {
+      method: 'POST',
+      body: JSON.stringify({ issuerUrl }),
+    });
+  }
+  rotateScimToken() {
+    return this.request<{ scimToken: string }>('/api/org/scim-token/rotate', { method: 'POST' });
+  }
+  listIntegrations() {
+    return this.request<
+      Array<{
+        id: string;
+        type: 'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook';
+        name: string;
+        endpointUrl: string;
+        enabled: boolean;
+      }>
+    >('/api/org/integrations');
+  }
+  createIntegration(payload: {
+    type: 'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook';
+    name: string;
+    endpointUrl: string;
+    secret?: string;
+    config?: Record<string, any>;
+  }) {
+    return this.request<any>('/api/org/integrations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  deleteIntegration(id: string) {
+    return this.request<{ ok: boolean }>(`/api/org/integrations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
 }

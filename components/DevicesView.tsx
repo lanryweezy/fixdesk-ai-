@@ -29,6 +29,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<ManagedDevice | null>(null);
   const [commands, setCommands] = useState<DeviceCommandRecord[]>([]);
+  const [playbooks, setPlaybooks] = useState<
+    Array<{ id: string; name: string; category: string; description: string; risk: string }>
+  >([]);
   const [commandInput, setCommandInput] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isQueuing, setIsQueuing] = useState(false);
@@ -69,6 +72,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   useEffect(() => {
     void loadDevices();
     if (!apiClient) return;
+    apiClient.listPlaybooks().then(setPlaybooks).catch(() => {});
     const offHeartbeat = apiClient.on('device:heartbeat', (hb) => {
       setDevices((prev) =>
         prev.map((d) =>
@@ -104,6 +108,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       setCommands([]);
     }
   }, [selectedDevice?.id, loadCommands]);
+
+  const handleRunPlaybook = async (playbookId: string) => {
+    if (!apiClient || !selectedDevice) return;
+    try {
+      const res = await apiClient.runPlaybook(selectedDevice.id, playbookId);
+      setCommands((prev) => [...res.queued, ...prev]);
+      addToast(`Queued playbook "${res.playbook}" (${res.queued.length} commands)`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
 
   const handleQueueCommand = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,6 +278,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     {selectedDevice.cpuModel || selectedDevice.arch} ({selectedDevice.totalMemory || 'N/A'})
                   </p>
                 </div>
+
+                {playbooks.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {playbooks.map((pb) => (
+                      <button
+                        key={pb.id}
+                        type="button"
+                        onClick={() => void handleRunPlaybook(pb.id)}
+                        title={pb.description}
+                        className="px-2 py-1 bg-indigo-50 dark:bg-brand-primary/15 text-brand-primary hover:bg-brand-primary hover:text-white rounded text-[10px] font-bold transition-colors"
+                      >
+                        + {pb.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <form onSubmit={handleQueueCommand} className="mt-3 flex gap-2">
                   <input

@@ -28,6 +28,34 @@ import {
 } from './ai';
 import { RealtimeHub } from './realtime';
 import { parseAndValidateCommand, scrubPII } from '../../electron/commandSecurity';
+import {
+  BUILTIN_PLAYBOOKS,
+  getPlaybookCommandsForPlatform,
+  proposeComputerUseStep,
+} from './playbooks';
+import {
+  buildOidcAuthorizeUrl,
+  discoverOidcMetadata,
+  ensureSsoAndScimTables,
+  getOidcConfig,
+  handleOidcCallback,
+  rotateScimToken,
+  upsertOidcConfig,
+  verifyScimToken,
+} from './sso';
+import {
+  createOrgIntegration,
+  deleteOrgIntegration,
+  dispatchTicketEvent,
+  ensureIntegrationsTable,
+  listOrgIntegrations,
+  type IntegrationType,
+} from './integrations';
+import {
+  ensureRagTable,
+  indexSolutionEmbedding,
+  semanticSearchSolutions,
+} from './rag';
 
 declare global {
   namespace Express {
@@ -100,6 +128,9 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     process.env.FIXDESK_DB_PATH ||
     path.join(process.cwd(), 'data', 'fixdesk.sqlite');
   const db = createDatabase(dbPath);
+  ensureSsoAndScimTables(db);
+  ensureIntegrationsTable(db);
+  ensureRagTable(db);
   const app = express();
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer, db);
@@ -637,6 +668,9 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
     const created = mapTicketRow(row, req.auth!.role !== 'end_user');
     realtime.broadcastToOrg(orgId, 'ticket:created', created, ['technician', 'org_admin']);
+    void dispatchTicketEvent(db, orgId, 'ticket.created', created, (name, ok, reason) =>
+      writeAudit(orgId, 'Integration', 'WEBHOOK_DISPATCH', name, ok ? 'Success' : 'Failure', reason)
+    );
     res.status(201).json(created);
   });
 
@@ -728,6 +762,9 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       true
     );
     realtime.broadcastToOrg(orgId, 'ticket:updated', updated);
+    void dispatchTicketEvent(db, orgId, 'ticket.updated', updated, (name, ok, reason) =>
+      writeAudit(orgId, 'Integration', 'WEBHOOK_DISPATCH', name, ok ? 'Success' : 'Failure', reason)
+    );
     res.json(updated);
   });
 
@@ -1136,7 +1173,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     );
   });
 
-  app.post('/api/solutions', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+  app.post('/api/solutions', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
     const { problemDescription, solutionDescription, tags, actions, executableActions, sourceTicketId } =
       req.body || {};
     if (!problemDescription?.trim() || !solutionDescription?.trim()) {
@@ -1163,7 +1200,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       now
     );
 
-    res.status(201).json({
+    const solObj = {
       id,
       workspaceId: req.auth!.orgId,
       sourceTicketId,
@@ -1172,7 +1209,308 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       tags: Array.isArray(tags) ? tags : [],
       actions: Array.isArray(actions) ? actions : [],
       executableActions: Array.isArray(executableActions) ? executableActions : [],
+    };
+    await indexSolutionEmbedding(
+      db,
+      req.auth!.orgId,
+      id,
+      `${solObj.problemDescription} ${solObj.solutionDescription} ${solObj.tags.join(' ')}`,
+      getOrgApiKey(req.auth!.orgId)
+    );
+    res.status(201).json(solObj);
+  });
+
+  app.post('/api/solutions/semantic-search', requireAuth, async (req, res) => {
+    const { query, topK = 5 } = req.body || {};
+    if (!query || !String(query).trim()) {
+      res.json([]);
+      return;
+    }
+    const results = await semanticSearchSolutions(
+      db,
+      req.auth!.orgId,
+      String(query),
+      getOrgApiKey(req.auth!.orgId),
+      Math.min(20, Math.max(1, Number(topK) || 5))
+    );
+    res.json(results);
+  });
+
+  // --- Remediation Playbooks & Safe Computer-Use Planner ---
+
+  app.get('/api/playbooks', requireAuth, (_req, res) => {
+    res.json(BUILTIN_PLAYBOOKS);
+  });
+
+  app.post(
+    '/api/devices/:id/playbooks/:playbookId/run',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const device = db
+        .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.auth!.orgId) as any;
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+
+      const resolved = getPlaybookCommandsForPlatform(
+        String(req.params.playbookId),
+        device.os_platform
+      );
+      if (!resolved || resolved.commands.length === 0) {
+        res.status(404).json({ error: 'Playbook not supported for this device platform.' });
+        return;
+      }
+
+      const queued: any[] = [];
+      const now = new Date().toISOString();
+      for (const cmd of resolved.commands) {
+        const validation = parseAndValidateCommand(cmd, device.os_platform);
+        if (validation.ok === false) continue;
+        const cmdId = generateId('CMD');
+        db.prepare(
+          `INSERT INTO device_commands (id, organization_id, device_id, issued_by_user_id, issued_by_name, command, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+        ).run(cmdId, req.auth!.orgId, device.id, req.auth!.sub, req.auth!.name, cmd, now);
+        realtime.sendToDevice(req.auth!.orgId, device.id, 'device:command', {
+          id: cmdId,
+          command: cmd,
+          issuedBy: req.auth!.name,
+        });
+        queued.push({ id: cmdId, deviceId: device.id, command: cmd, status: 'pending', createdAt: now });
+      }
+
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'PLAYBOOK_EXECUTED',
+        `${resolved.playbook.name} on ${device.hostname} (${queued.length} commands)`,
+        'Success'
+      );
+
+      res.status(201).json({ playbook: resolved.playbook.name, queued });
+    }
+  );
+
+  app.post('/api/ai/computer-use-step', requireAuth, async (req, res) => {
+    const { goal, platform = 'win32', screenshotBase64, previousSteps = [] } = req.body || {};
+    if (!goal?.trim()) {
+      res.status(400).json({ error: 'goal is required.' });
+      return;
+    }
+    const proposal = await proposeComputerUseStep(getOrgApiKey(req.auth!.orgId), {
+      goal: String(goal),
+      platform: String(platform),
+      screenshotBase64,
+      previousSteps: Array.isArray(previousSteps) ? previousSteps : [],
     });
+    res.json(proposal);
+  });
+
+  // --- Enterprise OIDC SSO & SCIM 2.0 Provisioning ---
+
+  app.get('/api/org/sso', requireAuth, requireRoles('org_admin'), (req, res) => {
+    res.json(getOidcConfig(db, req.auth!.orgId));
+  });
+
+  app.put('/api/org/sso', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const {
+      issuerUrl,
+      clientId,
+      clientSecret,
+      authorizationEndpoint,
+      tokenEndpoint,
+      userinfoEndpoint,
+      allowedDomains,
+      defaultRole,
+      enabled,
+    } = req.body || {};
+    if (!issuerUrl?.trim() || !clientId?.trim()) {
+      res.status(400).json({ error: 'issuerUrl and clientId are required.' });
+      return;
+    }
+    const saved = upsertOidcConfig(db, req.auth!.orgId, {
+      issuerUrl,
+      clientId,
+      clientSecret,
+      authorizationEndpoint,
+      tokenEndpoint,
+      userinfoEndpoint,
+      allowedDomains,
+      defaultRole,
+      enabled,
+    });
+    writeAudit(req.auth!.orgId, req.auth!.name, 'SSO_CONFIG_UPDATED', issuerUrl, 'Success');
+    res.json(saved);
+  });
+
+  app.post('/api/org/sso/discover', requireAuth, requireRoles('org_admin'), async (req, res) => {
+    try {
+      const meta = await discoverOidcMetadata(String(req.body?.issuerUrl || ''));
+      res.json({ ok: true, metadata: meta });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Discovery failed' });
+    }
+  });
+
+  app.get('/api/auth/sso/:orgSlug/login', async (req, res) => {
+    try {
+      const org = db
+        .prepare('SELECT id FROM organizations WHERE slug = ? OR id = ?')
+        .get(req.params.orgSlug, req.params.orgSlug) as { id: string } | undefined;
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found' });
+        return;
+      }
+      const redirectUri = `${req.protocol}://${req.get('host')}/api/auth/sso/callback`;
+      const { authorizeUrl } = await buildOidcAuthorizeUrl(db, org.id, redirectUri);
+      if (req.query.mode === 'json') {
+        res.json({ authorizeUrl });
+        return;
+      }
+      res.redirect(authorizeUrl);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'SSO login failed' });
+    }
+  });
+
+  app.get('/api/auth/sso/callback', async (req, res) => {
+    try {
+      const code = String(req.query.code || '');
+      const state = String(req.query.state || '');
+      const session = await handleOidcCallback(db, code, state);
+      res.json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'SSO callback failed' });
+    }
+  });
+
+  app.post('/api/org/scim-token/rotate', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const scimToken = rotateScimToken(db, req.auth!.orgId);
+    writeAudit(req.auth!.orgId, req.auth!.name, 'SCIM_TOKEN_ROTATED', 'SCIM 2.0', 'Success');
+    res.json({ scimToken });
+  });
+
+  const requireScim = (req: Request, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const orgId = verifyScimToken(db, token);
+    if (!orgId) {
+      res.status(401).json({
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+        detail: 'Invalid SCIM bearer token',
+        status: '401',
+      });
+      return;
+    }
+    (req as any).scimOrgId = orgId;
+    next();
+  };
+
+  app.get('/scim/v2/Users', requireScim, (req, res) => {
+    const orgId = (req as any).scimOrgId as string;
+    const users = db
+      .prepare('SELECT id, email, name, role, created_at FROM users WHERE organization_id = ?')
+      .all(orgId) as any[];
+    res.json({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
+      totalResults: users.length,
+      Resources: users.map((u) => ({
+        schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+        id: u.id,
+        userName: u.email,
+        displayName: u.name,
+        active: true,
+        emails: [{ value: u.email, primary: true }],
+      })),
+    });
+  });
+
+  app.post('/scim/v2/Users', requireScim, (req, res) => {
+    const orgId = (req as any).scimOrgId as string;
+    const email = String(
+      req.body?.userName || req.body?.emails?.[0]?.value || ''
+    )
+      .trim()
+      .toLowerCase();
+    const displayName = String(
+      req.body?.displayName ||
+        `${req.body?.name?.givenName || ''} ${req.body?.name?.familyName || ''}`.trim() ||
+        email.split('@')[0]
+    );
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ detail: 'Valid userName email is required.' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as any;
+    if (existing) {
+      res.status(409).json({ detail: 'User already exists.' });
+      return;
+    }
+
+    const id = generateId('USR');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO users (id, organization_id, email, name, avatar, role, password_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, 'end_user', 'scim-provisioned', ?)`
+    ).run(id, orgId, email, displayName, makeAvatar(displayName), now);
+
+    writeAudit(orgId, 'SCIM 2.0', 'SCIM_USER_PROVISIONED', email, 'Success');
+
+    res.status(201).json({
+      schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+      id,
+      userName: email,
+      displayName,
+      active: true,
+      emails: [{ value: email, primary: true }],
+    });
+  });
+
+  app.delete('/scim/v2/Users/:id', requireScim, (req, res) => {
+    const orgId = (req as any).scimOrgId as string;
+    const user = db
+      .prepare('SELECT email FROM users WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as { email: string } | undefined;
+    if (!user) {
+      res.status(404).json({ detail: 'User not found' });
+      return;
+    }
+    db.prepare('DELETE FROM users WHERE id = ? AND organization_id = ?').run(req.params.id, orgId);
+    writeAudit(orgId, 'SCIM 2.0', 'SCIM_USER_DEPROVISIONED', user.email, 'Success');
+    res.status(204).send();
+  });
+
+  // --- Enterprise Outbound Integrations (Slack, Teams, Jira, ServiceNow, Webhook) ---
+
+  app.get('/api/org/integrations', requireAuth, requireRoles('org_admin', 'technician'), (req, res) => {
+    res.json(listOrgIntegrations(db, req.auth!.orgId));
+  });
+
+  app.post('/api/org/integrations', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { type, name, endpointUrl, secret, config } = req.body || {};
+    const validTypes: IntegrationType[] = ['slack', 'teams', 'jira', 'servicenow', 'webhook'];
+    if (!validTypes.includes(type) || !name?.trim() || !endpointUrl?.trim()) {
+      res.status(400).json({ error: 'Valid type, name, and endpointUrl are required.' });
+      return;
+    }
+    const created = createOrgIntegration(db, req.auth!.orgId, {
+      type,
+      name,
+      endpointUrl,
+      secret,
+      config,
+    });
+    writeAudit(req.auth!.orgId, req.auth!.name, 'INTEGRATION_ADDED', `${type}: ${name}`, 'Success');
+    res.status(201).json(created);
+  });
+
+  app.delete('/api/org/integrations/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    deleteOrgIntegration(db, req.auth!.orgId, String(req.params.id));
+    res.json({ ok: true });
   });
 
   // --- Automation Rules ---
@@ -1333,8 +1671,34 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   app.post('/api/ai/chat', requireAuth, async (req, res) => {
     try {
       const { message, history, screenshot } = req.body || {};
-      const reply = await aiChat(getOrgApiKey(req.auth!.orgId), String(message || ''), history, screenshot);
-      res.json({ reply });
+      const apiKey = getOrgApiKey(req.auth!.orgId);
+      const relevantKb = await semanticSearchSolutions(
+        db,
+        req.auth!.orgId,
+        String(message || ''),
+        apiKey,
+        3
+      );
+      const topKb = relevantKb.filter((s) => (s.relevanceScore || 0) >= 0.15);
+      const kbContext =
+        topKb.length > 0
+          ? `\n\nRELEVANT ORGANIZATION KNOWLEDGE BASE ARTICLES:\n${topKb
+              .map(
+                (s) =>
+                  `- [${s.id}] ${s.problemDescription}\n  Fix: ${s.solutionDescription.slice(0, 400)}`
+              )
+              .join('\n')}`
+          : '';
+      let reply = await aiChat(
+        apiKey,
+        `${String(message || '')}${kbContext}`,
+        history,
+        screenshot
+      );
+      if (!apiKey && topKb.length > 0) {
+        reply = `Based on your organization's Knowledge Base (${topKb[0].id} — "${topKb[0].problemDescription}"):\n\n${topKb[0].solutionDescription}`;
+      }
+      res.json({ reply, sources: topKb.map((s) => ({ id: s.id, title: s.problemDescription })) });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'AI chat failed' });
     }

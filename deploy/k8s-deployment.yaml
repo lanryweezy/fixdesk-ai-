@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixdesk-server
+  labels:
+    app: fixdesk-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fixdesk-server
+  template:
+    metadata:
+      labels:
+        app: fixdesk-server
+    spec:
+      containers:
+        - name: fixdesk-server
+          image: ghcr.io/your-org/fixdesk-ai:latest
+          ports:
+            - containerPort: 4000
+          env:
+            - name: PORT
+              value: "4000"
+            - name: FIXDESK_DB_PATH
+              value: "/app/data/fixdesk.sqlite"
+            - name: FIXDESK_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: fixdesk-secrets
+                  key: jwt-secret
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: fixdesk-secrets
+                  key: gemini-api-key
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: fixdesk-data-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fixdesk-server
+spec:
+  selector:
+    app: fixdesk-server
+  ports:
+    - port: 80
+      targetPort: 4000
+      protocol: TCP
