@@ -1,0 +1,37 @@
+services:
+  fixdesk-server:
+    build: .
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: "4000"
+      FIXDESK_DB_PATH: "/app/data/fixdesk.sqlite"
+      FIXDESK_JWT_SECRET: "${FIXDESK_JWT_SECRET:-change-me-in-production}"
+      FIXDESK_ENCRYPTION_KEY: "${FIXDESK_ENCRYPTION_KEY:-change-me-in-production}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-2.5-flash}"
+      STUN_URL: "${STUN_URL:-stun:stun.l.google.com:19302}"
+      TURN_URL: "${TURN_URL:-}"
+      TURN_USERNAME: "${TURN_USERNAME:-}"
+      TURN_CREDENTIAL: "${TURN_CREDENTIAL:-}"
+    volumes:
+      - fixdesk_data:/app/data
+    restart: unless-stopped
+
+  # Optional Coturn TURN relay for strict corporate NAT/firewall traversal:
+  # Run with: docker compose --profile turn up -d
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["turn"]
+    network_mode: host
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--lt-cred-mech"
+      - "--fingerprint"
+      - "--realm=${TURN_REALM:-fixdesk.local}"
+      - "--user=${TURN_USERNAME:-fixdesk}:${TURN_CREDENTIAL:-change-turn-password}"
+    restart: unless-stopped
+
+volumes:
+  fixdesk_data:

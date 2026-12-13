@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import Fuse from 'fuse.js';
 import { Ticket, TicketStatus } from '../types';
 import { CogIcon, CloudArrowDownIcon } from './icons/Icons';
+import { backend } from '../services/backend';
 
 const StatusBadge: React.FC<{ status: TicketStatus }> = ({ status }) => {
   const baseClasses = 'px-2.5 py-0.5 text-xs font-semibold rounded-full inline-block';
@@ -176,7 +177,7 @@ export const TicketsList: React.FC<TicketsListProps> = ({
   const handleBulkStatusChange = async (status: TicketStatus) => {
     if (!status) return;
     for (const id of selectedTicketIds) {
-      await window.electronAPI.updateTicketStatus(id, status);
+      await backend.updateTicketStatus(id, status);
     }
     setSelectedTicketIds(new Set());
     if (onRefresh) onRefresh();

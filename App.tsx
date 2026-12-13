@@ -13,14 +13,25 @@ import { RemoteControlView } from './components/RemoteControlView';
 import { StartRemoteSession } from './components/StartRemoteSession';
 import { AutomationRules } from './components/AutomationRules';
 import { SecurityAuditCenter } from './components/SecurityAuditCenter';
+import { DevicesView } from './components/DevicesView';
+import { AuthScreen } from './components/AuthScreen';
 import { Card } from './components/common/Card';
 import { useToast } from './services/ToastContext';
+import {
+  FixDeskApiClient,
+  loadSavedSession,
+  saveSession,
+  type AuthSession,
+  type ManagedDevice,
+} from './services/apiClient';
+import { backend, setActiveApiClient } from './services/backend';
 import { Ticket, Activity, Solution } from './types';
 import { BrainCircuit, ArrowUturnLeftIcon } from './components/icons/Icons';
 
 export type Page =
   | 'dashboard'
   | 'tickets'
+  | 'devices'
   | 'remote'
   | 'start-remote-session'
   | 'knowledge-base'
@@ -50,9 +61,26 @@ export default function App() {
   const [allowedCommands, setAllowedCommands] = useState<string[]>([]);
   const [onboardingKeyInput, setOnboardingKeyInput] = useState('');
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadSavedSession());
+  const [apiClient, setApiClient] = useState<FixDeskApiClient | null>(() => {
+    const saved = loadSavedSession();
+    if (!saved) return null;
+    const client = new FixDeskApiClient(saved.serverUrl, saved.token);
+    setActiveApiClient(client);
+    return client;
+  });
+  const [standaloneMode, setStandaloneMode] = useState<boolean>(() => {
+    return Boolean(loadSavedSession()) ? false : false;
+  });
+  const [incomingRemoteRequest, setIncomingRemoteRequest] = useState<{
+    sessionId: string;
+    ticketId?: string;
+    fromUserId?: string;
+    technicianName: string;
+  } | null>(null);
 
   const refreshTickets = useCallback(async () => {
-    const storedTickets = await window.electronAPI.getTickets();
+    const storedTickets = await backend.getTickets();
     setTickets(storedTickets);
   }, []);
 
@@ -86,6 +114,22 @@ export default function App() {
     });
 
     const initApp = async () => {
+      if (authSession && apiClient) {
+        const mappedRole = authSession.user.role === 'end_user' ? 'staff' : 'admin';
+        setRole(mappedRole);
+        setUserName(authSession.user.name);
+        setUserAvatar(authSession.user.avatar);
+        setActiveWorkspaceId(authSession.organization.name);
+        setAiOpsPolicy(authSession.organization.aiOpsPolicy);
+        setHasGeminiApiKey(authSession.organization.hasGeminiApiKey);
+        if (mappedRole === 'staff') setPage('tickets');
+        apiClient.connectRealtime();
+        await refreshTickets();
+        return;
+      }
+
+      if (!standaloneMode) return;
+
       await Promise.all([refreshTickets(), refreshSettings()]);
       const settings = await window.electronAPI.getSettings();
       if (settings && !settings.hasGeminiApiKey && settings.platform !== 'browser') {
@@ -94,14 +138,69 @@ export default function App() {
     };
     void initApp();
 
+    let offTicketCreated: (() => void) | undefined;
+    let offTicketUpdated: (() => void) | undefined;
+    let offRemoteRequest: (() => void) | undefined;
+
+    if (apiClient) {
+      offTicketCreated = apiClient.on('ticket:created', (ticket: Ticket) => {
+        setTickets((prev) => [ticket, ...prev.filter((t) => t.id !== ticket.id)]);
+        addToast(`New ticket: ${ticket.title}`, 'info');
+      });
+      offTicketUpdated = apiClient.on('ticket:updated', (ticket: Ticket) => {
+        setTickets((prev) => prev.map((t) => (t.id === ticket.id ? ticket : t)));
+        setSelectedTicket((prev) => (prev && prev.id === ticket.id ? ticket : prev));
+      });
+      offRemoteRequest = apiClient.on('remote:request', (req) => {
+        setIncomingRemoteRequest(req);
+      });
+    }
+
     return () => {
       if (typeof offAIOps === 'function') offAIOps();
       if (typeof offNavigate === 'function') offNavigate();
+      if (offTicketCreated) offTicketCreated();
+      if (offTicketUpdated) offTicketUpdated();
+      if (offRemoteRequest) offRemoteRequest();
     };
-  }, [addToast, refreshTickets, refreshSettings]);
+  }, [addToast, refreshTickets, refreshSettings, authSession, apiClient, standaloneMode]);
+
+  const handleAuthenticated = useCallback((session: AuthSession) => {
+    const client = new FixDeskApiClient(session.serverUrl, session.token);
+    setActiveApiClient(client);
+    setApiClient(client);
+    setAuthSession(session);
+    setStandaloneMode(false);
+    addToast(`Signed in to ${session.organization.name}`, 'success');
+  }, [addToast]);
+
+  const handleSignOut = useCallback(() => {
+    apiClient?.disconnectRealtime();
+    setActiveApiClient(null);
+    setApiClient(null);
+    setAuthSession(null);
+    saveSession(null);
+    setTickets([]);
+    setSelectedTicket(null);
+    setStandaloneMode(false);
+  }, [apiClient]);
+
+  const handleStartRemoteForDevice = useCallback(
+    (device: ManagedDevice) => {
+      if (apiClient) {
+        apiClient.sendRealtime('remote:request', {
+          sessionId: `REM-${Date.now()}`,
+          targetDeviceId: device.id,
+        });
+        addToast(`Sent remote assistance request to ${device.hostname}`, 'info');
+      }
+      setPage('remote');
+    },
+    [apiClient, addToast]
+  );
 
   const handleCreateTicket = async (newTicket: Omit<Ticket, 'id' | 'createdAt' | 'reportedBy'>) => {
-    const aiInsight = await window.electronAPI.categorizeAndPrioritize(
+    const aiInsight = await backend.categorizeAndPrioritize(
       newTicket.title,
       newTicket.description
     );
@@ -134,8 +233,8 @@ export default function App() {
       logs: [diagnosticLog],
     };
 
-    const createdTicket = await window.electronAPI.createTicket(ticket);
-    setTickets((prevTickets) => [createdTicket, ...prevTickets]);
+    const createdTicket = await backend.createTicket(ticket);
+    setTickets((prevTickets) => [createdTicket, ...prevTickets.filter((t) => t.id !== createdTicket.id)]);
     setIsModalOpen(false);
     setPage('tickets');
     setSelectedTicket(createdTicket);
@@ -281,6 +380,14 @@ export default function App() {
             onRefresh={refreshTickets}
           />
         );
+      case 'devices':
+        return (
+          <DevicesView
+            apiClient={apiClient}
+            enrollmentToken={authSession?.organization.enrollmentToken}
+            onStartRemoteForDevice={handleStartRemoteForDevice}
+          />
+        );
       case 'knowledge-base':
         return <KnowledgeBase role={role} onSelectSolution={handleSelectSolution} />;
       case 'automation-rules':
@@ -300,6 +407,16 @@ export default function App() {
             aiOpsPolicy={aiOpsPolicy}
             autoLaunch={autoLaunch}
             hasGeminiApiKey={hasGeminiApiKey}
+            apiClient={apiClient}
+            authSession={authSession}
+            onOrganizationUpdated={(org) => {
+              if (!authSession) return;
+              const next = { ...authSession, organization: org };
+              setAuthSession(next);
+              saveSession(next);
+              setAiOpsPolicy(org.aiOpsPolicy);
+              setHasGeminiApiKey(org.hasGeminiApiKey);
+            }}
             onRefreshData={async () => {
               await Promise.all([refreshSettings(), refreshTickets()]);
             }}
@@ -320,6 +437,15 @@ export default function App() {
         );
     }
   };
+
+  if (!authSession && !standaloneMode) {
+    return (
+      <AuthScreen
+        onAuthenticated={handleAuthenticated}
+        onContinueOffline={() => setStandaloneMode(true)}
+      />
+    );
+  }
 
   if (showOnboarding) {
     return (
@@ -391,9 +517,10 @@ export default function App() {
         setPage={handleSetPage}
         onReportIssue={() => setIsModalOpen(true)}
         role={role}
-        onRoleToggle={handleRoleToggle}
+        onRoleToggle={authSession ? undefined : handleRoleToggle}
         tickets={tickets}
         userName={userName}
+        isCloudMode={Boolean(authSession)}
       />
       <div className="flex-1 flex flex-col overflow-hidden">
         <Header
@@ -401,11 +528,59 @@ export default function App() {
           userName={userName}
           userAvatar={userAvatar}
           activeWorkspaceId={activeWorkspaceId}
-          onWorkspaceChange={handleWorkspaceChange}
+          onWorkspaceChange={authSession ? undefined : handleWorkspaceChange}
+          organizationName={authSession?.organization.name}
+          onSignOut={authSession ? handleSignOut : undefined}
         />
         <main className="flex-1 overflow-y-auto p-8">{renderPage()}</main>
       </div>
       <GlobalAssistant />
+      {incomingRemoteRequest && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[110] p-4">
+          <Card className="max-w-md w-full p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">
+              Remote Support Request
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-2">
+              <span className="font-bold">{incomingRemoteRequest.technicianName}</span> is requesting
+              permission to view your screen to help resolve an IT issue.
+            </p>
+            <div className="mt-6 flex gap-3 justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  apiClient?.sendRealtime('remote:consent', {
+                    sessionId: incomingRemoteRequest.sessionId,
+                    toUserId: incomingRemoteRequest.fromUserId,
+                    accepted: false,
+                  });
+                  setIncomingRemoteRequest(null);
+                  addToast('Remote support request declined', 'info');
+                }}
+                className="px-4 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  apiClient?.sendRealtime('remote:consent', {
+                    sessionId: incomingRemoteRequest.sessionId,
+                    toUserId: incomingRemoteRequest.fromUserId,
+                    accepted: true,
+                  });
+                  setIncomingRemoteRequest(null);
+                  setPage('start-remote-session');
+                  addToast('Remote support request accepted', 'success');
+                }}
+                className="px-4 py-2 text-xs font-bold rounded-lg bg-brand-primary text-white"
+              >
+                Allow Screen Share
+              </button>
+            </div>
+          </Card>
+        </div>
+      )}
       {isModalOpen && (
         <ReportIssueModal
           role={role}

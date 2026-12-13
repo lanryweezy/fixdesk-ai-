@@ -29,6 +29,7 @@ import {
   ChartBarIcon,
 } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 
 const PIE_COLORS = { 'FixDesk AI': '#4F46E5', 'IT Support Team': '#A78BFA' };
 
@@ -105,7 +106,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       if (role !== 'admin' || tickets.length === 0) return;
       setIsLoadingHealth(true);
       try {
-        const result = await window.electronAPI.getSystemHealth(tickets);
+        const result = await backend.getSystemHealth(tickets);
         setSystemHealth(result);
       } catch (error) {
         console.error('Error fetching health:', error);

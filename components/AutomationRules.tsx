@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { AutomationRule, AutomationTrigger, AutomationAction } from '../types';
 import { Card } from './common/Card';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 import {
     Cog8ToothIcon,
     PlusIcon,
@@ -35,7 +36,7 @@ export const AutomationRules: React.FC = () => {
     const fetchRules = async () => {
         setIsLoading(true);
         try {
-            const fetched = await window.electronAPI.getAutomationRules();
+            const fetched = await backend.getAutomationRules();
             setRules(fetched);
         } catch (e) {
             addToast('Failed to load automation rules', 'error');
@@ -47,7 +48,7 @@ export const AutomationRules: React.FC = () => {
     const handleToggleRule = async (rule: AutomationRule) => {
         try {
             const updated = { ...rule, isEnabled: !rule.isEnabled };
-            await window.electronAPI.updateAutomationRule(updated);
+            await backend.updateAutomationRule(updated);
             setRules(prev => prev.map(r => r.id === rule.id ? updated : r));
             addToast(`Rule ${updated.isEnabled ? 'enabled' : 'disabled'}`, 'success');
         } catch (e) {
@@ -58,7 +59,7 @@ export const AutomationRules: React.FC = () => {
     const handleDeleteRule = async (id: string) => {
         if (!confirm('Are you sure you want to delete this rule?')) return;
         try {
-            await window.electronAPI.deleteAutomationRule(id);
+            await backend.deleteAutomationRule(id);
             setRules(prev => prev.filter(r => r.id !== id));
             addToast('Rule deleted', 'success');
         } catch (e) {
@@ -107,7 +108,7 @@ export const AutomationRules: React.FC = () => {
                     { type: 'POST_NOTE', params: { message: `AI: Automation rule "${name}" triggered.` } }
                 ]
             };
-            const created = await window.electronAPI.createAutomationRule(newRule);
+            const created = await backend.createAutomationRule(newRule);
             setRules(prev => [created, ...prev]);
             setIsModalOpen(false);
             setName('');

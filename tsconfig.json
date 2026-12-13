@@ -29,6 +29,7 @@
   "include": [
     "src",
     "electron",
+    "server",
     "services",
     "components",
     "vite.config.ts",

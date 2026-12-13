@@ -28,6 +28,7 @@ import type {
 } from '../types';
 import { TicketStatus } from '../types';
 import { getAllowedCommands, parseAndValidateCommand, scrubPII } from './commandSecurity';
+import { EndpointAgentSync } from './agentSync';
 
 const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const AIOPS_COOLDOWN_MS = 15 * 60 * 1000;
@@ -56,6 +57,10 @@ interface StoredSettings {
   aiOpsPolicy: 'autonomous' | 'manual';
   autoLaunch: boolean;
   geminiApiKeyEncrypted?: string;
+  agentServerUrl?: string;
+  agentDeviceId?: string;
+  agentDeviceTokenEncrypted?: string;
+  agentOrgName?: string;
 }
 
 interface DatabaseSchema {
@@ -68,6 +73,10 @@ interface DatabaseSchema {
 }
 
 let db: Low<DatabaseSchema>;
+const agentSync = new EndpointAgentSync({
+  runSafeCommand: (cmd) => runSafeCommand(cmd),
+  recordAuditLog: (cmd, outcome, reason, op) => recordAuditLog(cmd, outcome, reason, op),
+});
 
 class EncryptedJSONAdapter {
   private adapter: TextFile;
@@ -337,6 +346,34 @@ const initDatabase = async () => {
     await db.write();
   }
 
+  // Restore saved endpoint agent enrollment or perform MDM/GPO zero-touch enrollment
+  if (
+    db.data.settings.agentServerUrl &&
+    db.data.settings.agentDeviceId &&
+    db.data.settings.agentDeviceTokenEncrypted
+  ) {
+    const token = decryptSecret(db.data.settings.agentDeviceTokenEncrypted);
+    if (token) {
+      agentSync.configure({
+        serverUrl: db.data.settings.agentServerUrl,
+        deviceId: db.data.settings.agentDeviceId,
+        deviceToken: token,
+        organizationName: db.data.settings.agentOrgName,
+      });
+    }
+  } else if (process.env.FIXDESK_SERVER_URL && process.env.FIXDESK_ENROLLMENT_TOKEN) {
+    void agentSync
+      .enroll(process.env.FIXDESK_SERVER_URL, process.env.FIXDESK_ENROLLMENT_TOKEN)
+      .then(async (enrolled) => {
+        db.data.settings.agentServerUrl = enrolled.serverUrl;
+        db.data.settings.agentDeviceId = enrolled.deviceId;
+        db.data.settings.agentDeviceTokenEncrypted = encryptSecret(enrolled.deviceToken);
+        db.data.settings.agentOrgName = enrolled.organizationName;
+        await db.write();
+      })
+      .catch((err) => console.error('[AgentSync] MDM auto-enrollment failed:', err));
+  }
+
   startScheduler();
 };
 
@@ -425,6 +462,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   if (monitoringInterval) clearInterval(monitoringInterval);
   if (schedulerInterval) clearInterval(schedulerInterval);
+  agentSync.stop();
 });
 
 app.on('activate', () => {
@@ -1445,6 +1483,23 @@ ipcMain.handle('ai-start-conversation', async (_event, { videoBase64, prompt, hi
     };
   }
 });
+
+// --- Endpoint Agent Enrollment ---
+
+ipcMain.handle('agent-get-status', () => agentSync.getState());
+
+ipcMain.handle(
+  'agent-enroll',
+  async (_event, { serverUrl, enrollmentToken }: { serverUrl: string; enrollmentToken: string }) => {
+    const enrolled = await agentSync.enroll(serverUrl, enrollmentToken);
+    db.data.settings.agentServerUrl = enrolled.serverUrl;
+    db.data.settings.agentDeviceId = enrolled.deviceId;
+    db.data.settings.agentDeviceTokenEncrypted = encryptSecret(enrolled.deviceToken);
+    db.data.settings.agentOrgName = enrolled.organizationName;
+    await db.write();
+    return agentSync.getState();
+  }
+);
 
 // --- Remote Input Handlers (safe no-op until modern OS input driver is attached) ---
 

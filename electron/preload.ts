@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   executeCommand: (commands: string[]) => ipcRenderer.invoke('execute-command', commands),
   getSystemDiagnostics: () => ipcRenderer.invoke('get-system-diagnostics'),
   getSystemMetrics: () => ipcRenderer.invoke('get-system-metrics'),
+  getAgentStatus: () => ipcRenderer.invoke('agent-get-status'),
+  enrollAgent: (serverUrl: string, enrollmentToken: string) =>
+    ipcRenderer.invoke('agent-enroll', { serverUrl, enrollmentToken }),
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) =>

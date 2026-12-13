@@ -3,6 +3,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { BrainCircuit } from './icons/Icons';
 import { Card } from './common/Card';
 import ReactMarkdown from 'react-markdown';
+import { backend } from '../services/backend';
 
 interface Message {
     role: 'user' | 'model';
@@ -80,7 +81,7 @@ export const GlobalAssistant: React.FC = () => {
         setIsLoading(true);
 
         try {
-            const response = await window.electronAPI.aiChat(currentMsg, chatHistory, currentScreenshot || undefined);
+            const response = await backend.aiChat(currentMsg, chatHistory, currentScreenshot || undefined);
             const aiMsg: Message = { role: 'model', parts: [{ text: response }] };
             setChatHistory(prev => [...prev, aiMsg]);
         } catch (error) {

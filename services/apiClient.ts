@@ -1,0 +1,380 @@
+import type {
+  Ticket,
+  TicketStatus,
+  Solution,
+  AutomationRule,
+  AuditLog,
+  ConversationResult,
+} from '../types';
+
+export type ServerUserRole = 'end_user' | 'technician' | 'org_admin';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  avatar: string;
+  role: ServerUserRole;
+}
+
+export interface AuthOrganization {
+  id: string;
+  name: string;
+  aiOpsPolicy: 'manual' | 'autonomous';
+  hasGeminiApiKey: boolean;
+  enrollmentToken?: string;
+  webhookSecret?: string;
+}
+
+export interface AuthSession {
+  serverUrl: string;
+  token: string;
+  user: AuthUser;
+  organization: AuthOrganization;
+}
+
+export interface ManagedDevice {
+  id: string;
+  organizationId: string;
+  hostname: string;
+  osPlatform: string;
+  osDistro?: string;
+  osRelease?: string;
+  arch?: string;
+  cpuModel?: string;
+  totalMemory?: string;
+  loggedInUser?: string;
+  ipAddress?: string;
+  agentVersion?: string;
+  cpuUsage: number;
+  memUsage: number;
+  diskUsage: number;
+  lastSeenAt: string;
+  createdAt: string;
+  online: boolean;
+}
+
+export interface DeviceCommandRecord {
+  id: string;
+  deviceId: string;
+  command: string;
+  issuedBy: string;
+  status: 'pending' | 'completed' | 'failed' | 'blocked';
+  stdout: string;
+  stderr: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface OrgMember {
+  id: string;
+  email: string;
+  name: string;
+  avatar: string;
+  role: ServerUserRole;
+  createdAt: string;
+}
+
+const SESSION_STORAGE_KEY = 'fixdesk_cloud_session_v1';
+
+export function getDefaultServerUrl(): string {
+  if (typeof window !== 'undefined') {
+    const envUrl = (import.meta as any).env?.VITE_API_URL;
+    if (envUrl) return String(envUrl).replace(/\/$/, '');
+    if (window.location.protocol.startsWith('http') && window.location.port !== '5173') {
+      return window.location.origin;
+    }
+  }
+  return 'http://localhost:4000';
+}
+
+export function loadSavedSession(): AuthSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as AuthSession;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSession(session: AuthSession | null) {
+  try {
+    if (!session) localStorage.removeItem(SESSION_STORAGE_KEY);
+    else localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export class FixDeskApiClient {
+  private ws: WebSocket | null = null;
+  private listeners = new Map<string, Set<(payload: any) => void>>();
+
+  constructor(private serverUrl: string, private token: string) {}
+
+  getServerUrl() {
+    return this.serverUrl;
+  }
+
+  getToken() {
+    return this.token;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const res = await fetch(`${this.serverUrl.replace(/\/$/, '')}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        ...(init.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data as T;
+  }
+
+  static async register(
+    serverUrl: string,
+    payload: { organizationName: string; name: string; email: string; password: string }
+  ): Promise<AuthSession> {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Registration failed');
+    const session: AuthSession = {
+      serverUrl: serverUrl.replace(/\/$/, ''),
+      token: data.token,
+      user: data.user,
+      organization: data.organization,
+    };
+    saveSession(session);
+    return session;
+  }
+
+  static async login(
+    serverUrl: string,
+    payload: { email: string; password: string }
+  ): Promise<AuthSession> {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Login failed');
+    const session: AuthSession = {
+      serverUrl: serverUrl.replace(/\/$/, ''),
+      token: data.token,
+      user: data.user,
+      organization: data.organization,
+    };
+    saveSession(session);
+    return session;
+  }
+
+  connectRealtime() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    const wsBase = this.serverUrl.replace(/^http/i, 'ws').replace(/\/$/, '');
+    this.ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(this.token)}`);
+    this.ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(String(evt.data)) as { event?: string; payload?: any };
+        if (!msg.event) return;
+        const handlers = this.listeners.get(msg.event);
+        if (handlers) {
+          handlers.forEach((fn) => fn(msg.payload));
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+  }
+
+  disconnectRealtime() {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+
+  on(event: string, handler: (payload: any) => void): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  }
+
+  sendRealtime(event: string, payload: unknown) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ event, payload }));
+    }
+  }
+
+  // Auth / Org
+  getMe() {
+    return this.request<{ user: AuthUser; organization: AuthOrganization }>('/api/auth/me');
+  }
+  updateOrg(payload: { name?: string; aiOpsPolicy?: 'manual' | 'autonomous'; geminiApiKey?: string }) {
+    return this.request<AuthOrganization>('/api/org', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+  rotateEnrollmentToken() {
+    return this.request<{ enrollmentToken: string }>('/api/org/enrollment-token/rotate', {
+      method: 'POST',
+    });
+  }
+  listOrgUsers() {
+    return this.request<OrgMember[]>('/api/org/users');
+  }
+  createOrgUser(payload: { name: string; email: string; password: string; role: ServerUserRole }) {
+    return this.request<OrgMember>('/api/org/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  // Tickets
+  getTickets() {
+    return this.request<Ticket[]>('/api/tickets');
+  }
+  createTicket(ticket: Partial<Ticket>) {
+    return this.request<Ticket>('/api/tickets', {
+      method: 'POST',
+      body: JSON.stringify(ticket),
+    });
+  }
+  updateTicket(id: string, patch: Partial<Ticket>) {
+    return this.request<Ticket>(`/api/tickets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+  addComment(ticketId: string, message: string, isInternal = false) {
+    return this.request<Ticket>(`/api/tickets/${encodeURIComponent(ticketId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ message, isInternal }),
+    });
+  }
+  bulkUpdateTicketStatus(ticketIds: string[], status: TicketStatus) {
+    return this.request<{ updated: number }>('/api/tickets/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify({ ticketIds, status }),
+    });
+  }
+
+  // Devices
+  listDevices() {
+    return this.request<ManagedDevice[]>('/api/devices');
+  }
+  queueDeviceCommand(deviceId: string, command: string) {
+    return this.request<DeviceCommandRecord>(
+      `/api/devices/${encodeURIComponent(deviceId)}/commands`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ command }),
+      }
+    );
+  }
+  listDeviceCommands(deviceId: string) {
+    return this.request<DeviceCommandRecord[]>(
+      `/api/devices/${encodeURIComponent(deviceId)}/commands`
+    );
+  }
+
+  // KB, Automation, Audit, ICE, AI
+  getSolutions() {
+    return this.request<Solution[]>('/api/solutions');
+  }
+  createSolution(solution: Omit<Solution, 'id'>) {
+    return this.request<Solution>('/api/solutions', {
+      method: 'POST',
+      body: JSON.stringify(solution),
+    });
+  }
+  getAutomationRules() {
+    return this.request<AutomationRule[]>('/api/automation-rules');
+  }
+  createAutomationRule(rule: Omit<AutomationRule, 'id' | 'executionCount'>) {
+    return this.request<AutomationRule>('/api/automation-rules', {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    });
+  }
+  updateAutomationRule(rule: AutomationRule) {
+    return this.request<{ ok: boolean }>(
+      `/api/automation-rules/${encodeURIComponent(rule.id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(rule),
+      }
+    );
+  }
+  deleteAutomationRule(id: string) {
+    return this.request<{ ok: boolean }>(`/api/automation-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+  getAuditLogs() {
+    return this.request<AuditLog[]>('/api/audit-logs');
+  }
+  getIceServers() {
+    return this.request<{ iceServers: RTCIceServer[] }>('/api/remote/ice-servers');
+  }
+
+  aiChat(message: string, history: any[], screenshot?: string) {
+    return this.request<{ reply: string }>('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, history, screenshot }),
+    }).then((r) => r.reply);
+  }
+  aiTriage(title: string, description: string) {
+    return this.request<{
+      priority: 'Low' | 'Medium' | 'High';
+      category: string;
+      sentiment: 'Frustrated' | 'Neutral' | 'Positive';
+    }>('/api/ai/triage', {
+      method: 'POST',
+      body: JSON.stringify({ title, description }),
+    });
+  }
+  aiTicketAssist(
+    action: 'ask' | 'draft' | 'summarize' | 'rca' | 'kb',
+    ticket: Ticket,
+    question?: string
+  ) {
+    return this.request<{ result: string }>('/api/ai/ticket-assist', {
+      method: 'POST',
+      body: JSON.stringify({ action, ticket, question }),
+    }).then((r) => r.result);
+  }
+  aiSystemHealth() {
+    return this.request<{ status: string; summary: string; risks: string[] }>(
+      '/api/ai/system-health',
+      { method: 'POST' }
+    );
+  }
+  aiDiagnose(
+    prompt: string,
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>,
+    videoBase64?: string
+  ) {
+    return this.request<ConversationResult>('/api/ai/diagnose', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, history, videoBase64 }),
+    });
+  }
+}

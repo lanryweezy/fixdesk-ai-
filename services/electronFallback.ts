@@ -215,6 +215,10 @@ export function installBrowserElectronFallback(): void {
       timestamp: new Date().toISOString(),
     }),
     getSystemMetrics: async () => ({ cpuUsage: 0, memUsage: 0, diskUsage: 0 }),
+    getAgentStatus: async () => ({ enrolled: false }),
+    enrollAgent: async () => {
+      throw new Error('Device enrollment is only available inside the FixDesk desktop agent.');
+    },
 
     aiChat: async () => 'AI features require running the FixDesk Electron desktop app with a configured Gemini API key.',
     categorizeAndPrioritize: async () => ({

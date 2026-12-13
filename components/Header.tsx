@@ -7,6 +7,8 @@ interface HeaderProps {
   userAvatar: string;
   activeWorkspaceId?: string;
   onWorkspaceChange?: (id: string) => void;
+  organizationName?: string;
+  onSignOut?: () => void;
 }
 
 const DEFAULT_WORKSPACES = [
@@ -22,6 +24,8 @@ export const Header: React.FC<HeaderProps> = ({
   userAvatar,
   activeWorkspaceId = 'DEFAULT',
   onWorkspaceChange,
+  organizationName,
+  onSignOut,
 }) => {
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [joinCode, setJoinCode] = useState('');
@@ -81,6 +85,11 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
           )}
+          {organizationName && !onWorkspaceChange && (
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-widest">
+              {organizationName}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-4">
@@ -93,6 +102,15 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="h-10 w-10 rounded-full bg-brand-primary/10 flex items-center justify-center text-brand-primary font-bold">
             {userAvatar}
           </div>
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors"
+            >
+              Sign Out
+            </button>
+          )}
         </div>
       </div>
 

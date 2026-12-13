@@ -9,6 +9,7 @@ import {
   SpinnerIcon,
 } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 
 type ModalStep = 'initial' | 'recording' | 'processing' | 'result' | 'clarification';
 
@@ -77,7 +78,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setStep('processing');
     setConversationHistory([{ role: 'user', text: prompt.trim() }]);
     try {
-      const result = await window.electronAPI.startConversation('', prompt.trim(), []);
+      const result = await backend.startConversation('', prompt.trim(), []);
       handleConversationResult(result);
     } catch (error) {
       handleConversationResult({
@@ -147,7 +148,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         setRecordedVideoBase64(base64);
         setConversationHistory([{ role: 'user', text: prompt.trim() }]);
 
-        const result = await window.electronAPI.startConversation(base64, prompt.trim(), []);
+        const result = await backend.startConversation(base64, prompt.trim(), []);
         handleConversationResult(result);
       };
 
@@ -218,7 +219,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     const nextHistory = [...conversationHistory, { role: 'user' as const, text: userAnswer.trim() }];
     setConversationHistory(nextHistory);
     setStep('processing');
-    const result = await window.electronAPI.startConversation(
+    const result = await backend.startConversation(
       recordedVideoBase64,
       prompt.trim(),
       nextHistory

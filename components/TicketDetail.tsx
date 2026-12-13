@@ -4,6 +4,7 @@ import { Ticket, TicketStatus, Solution, Activity } from '../types';
 import { Card } from './common/Card';
 import { ArrowUturnLeftIcon, CogIcon, SpinnerIcon, BrainCircuit, PaperAirplaneIcon, ChatBubbleBottomCenterTextIcon, BookmarkIcon, SparklesIcon, ListBulletIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 
 interface TicketDetailProps {
   ticket: Ticket;
@@ -63,7 +64,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
     const fetchRecommendedSolutions = async () => {
         setIsLoadingSolutions(true);
         try {
-            const solutions = await window.electronAPI.findSolutions(ticket.title + ' ' + ticket.description);
+            const solutions = await backend.findSolutions(ticket.title + ' ' + ticket.description);
             setRecommendedSolutions(solutions);
         } catch (error) {
             console.error('Error finding solutions:', error);
@@ -95,7 +96,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             status: newStatus,
             activities: [...(ticket.activities || []), activity]
         };
-        const updatedTicket = await window.electronAPI.updateTicket(updatedTicketData);
+        const updatedTicket = await backend.updateTicket(updatedTicketData);
         setTicket(updatedTicket);
         if (onUpdate) onUpdate(updatedTicket);
         addToast(`Status updated to ${newStatus}`, 'success');
@@ -122,7 +123,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             resolution: resolutionText,
             activities: [...(ticket.activities || []), activity]
         };
-        const savedTicket = await window.electronAPI.updateTicket(updatedTicket);
+        const savedTicket = await backend.updateTicket(updatedTicket);
         setTicket(savedTicket);
         if (onUpdate) onUpdate(savedTicket);
         setIsResolutionModalOpen(false);
@@ -149,7 +150,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             assignedTo: userName,
             activities: [...(ticket.activities || []), activity]
         };
-        const savedTicket = await window.electronAPI.updateTicket(updatedTicket);
+        const savedTicket = await backend.updateTicket(updatedTicket);
         setTicket(savedTicket);
         if (onUpdate) onUpdate(savedTicket);
         addToast('Ticket assigned to you', 'success');
@@ -164,14 +165,14 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
     if (!ticket.resolution) return;
     setIsUpdatingStatus(true);
     try {
-        const aiArticle = await window.electronAPI.generateKbArticle(ticket);
+        const aiArticle = await backend.generateKbArticle(ticket);
 
         const solutionData = {
             problemDescription: ticket.title,
             solutionDescription: aiArticle,
             actions: []
         };
-        await window.electronAPI.createSolution(solutionData);
+        await backend.createSolution(solutionData);
 
         const activity: Activity = {
             id: Math.random().toString(36).substr(2, 9),
@@ -180,7 +181,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             message: `Converted this resolved ticket into a Knowledge Base solution.`,
             user: userName
         };
-        const updatedTicket = await window.electronAPI.updateTicket({
+        const updatedTicket = await backend.updateTicket({
             ...ticket,
             activities: [...(ticket.activities || []), activity]
         });
@@ -214,7 +215,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             message: `Manually approved and executed AIOps mitigation: ${ticket.mitigationCommand}. Output: ${stdout || stderr}`,
             user: userName
         };
-        const updatedTicket = await window.electronAPI.updateTicket({
+        const updatedTicket = await backend.updateTicket({
             ...ticket,
             status: TicketStatus.SELF_HEALED,
             resolution: `AIOps mitigation executed with manual approval.`,
@@ -241,7 +242,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
     setIsTyping(true);
 
     try {
-        const aiResponse = await window.electronAPI.askAboutTicket(ticket, userMsg);
+        const aiResponse = await backend.askAboutTicket(ticket, userMsg);
         setChatHistory(prev => [...prev, { role: 'ai', content: aiResponse }]);
     } catch (error) {
         setChatHistory(prev => [...prev, { role: 'ai', content: "I'm sorry, I encountered an error. Please try again." }]);
@@ -253,7 +254,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
   const handleSuggestResponse = async () => {
     setIsDrafting(true);
     try {
-        const draft = await window.electronAPI.draftAiResponse(ticket);
+        const draft = await backend.draftAiResponse(ticket);
         setChatMessage(draft);
         addToast('AI Draft generated', 'success');
     } catch (error) {
@@ -266,7 +267,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
   const handleSummarize = async () => {
     setIsSummarizing(true);
     try {
-        const result = await window.electronAPI.summarizeTicket(ticket);
+        const result = await backend.summarizeTicket(ticket);
         setSummary(result);
         addToast('Ticket summary ready', 'success');
     } catch (error) {
@@ -289,10 +290,12 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             message: `Internal Note: ${internalNote}`,
             user: userName
         };
-        const updatedTicket = await window.electronAPI.updateTicket({
-            ...ticket,
-            activities: [...(ticket.activities || []), activity]
-        });
+        const updatedTicket = backend.isCloudMode()
+            ? await backend.addComment(ticket.id, internalNote, true)
+            : await backend.updateTicket({
+                ...ticket,
+                activities: [...(ticket.activities || []), activity]
+            });
         setTicket(updatedTicket);
         if (onUpdate) onUpdate(updatedTicket);
         setInternalNote('');

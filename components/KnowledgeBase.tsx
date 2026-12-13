@@ -5,6 +5,7 @@ import { Solution } from '../types';
 import { Card } from './common/Card';
 import { BrainCircuit, SpinnerIcon, XCircleIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 
 interface KnowledgeBaseProps {
     role?: 'staff' | 'admin';
@@ -35,7 +36,7 @@ export const KnowledgeBase: React.FC<KnowledgeBaseProps> = ({ role = 'admin', on
     const fetchSolutions = async () => {
       setIsLoading(true);
       try {
-        const fetchedSolutions = await window.electronAPI.getSolutions();
+        const fetchedSolutions = await backend.getSolutions();
         setSolutions(fetchedSolutions);
       } catch (error) {
         console.error('Error fetching solutions:', error);
@@ -55,7 +56,7 @@ export const KnowledgeBase: React.FC<KnowledgeBaseProps> = ({ role = 'admin', on
             solutionDescription: newSolution,
             actions: [] // Manual entry has no recorded actions
         };
-        const created = await window.electronAPI.createSolution(solutionData);
+        const created = await backend.createSolution(solutionData);
         setSolutions(prev => [created, ...prev]);
         setIsModalOpen(false);
         setNewProblem('');

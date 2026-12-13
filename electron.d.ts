@@ -54,6 +54,23 @@ export interface ElectronApi {
   executeCommand: (commands: string[]) => Promise<{ stdout: string; stderr: string }>;
   getSystemDiagnostics: () => Promise<SystemDiagnostics>;
   getSystemMetrics: () => Promise<SystemMetrics>;
+  getAgentStatus?: () => Promise<{
+    enrolled: boolean;
+    serverUrl?: string;
+    deviceId?: string;
+    organizationName?: string;
+    lastHeartbeatAt?: string;
+    lastError?: string;
+  }>;
+  enrollAgent?: (
+    serverUrl: string,
+    enrollmentToken: string
+  ) => Promise<{
+    enrolled: boolean;
+    serverUrl?: string;
+    deviceId?: string;
+    organizationName?: string;
+  }>;
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) => Promise<string>;

@@ -1,0 +1,1415 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import cors from 'cors';
+import * as http from 'node:http';
+import * as path from 'node:path';
+import * as fs from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { createDatabase } from './db';
+import {
+  decryptSecret,
+  encryptSecret,
+  generateId,
+  generateOpaqueToken,
+  hashOpaqueToken,
+  hashPassword,
+  signJwt,
+  verifyJwt,
+  verifyPassword,
+  type AuthTokenPayload,
+  type UserRole,
+} from './auth';
+import {
+  aiChat,
+  aiDiagnoseIssue,
+  aiSystemHealth,
+  aiTicketAssist,
+  aiTriageTicket,
+  resolveApiKey,
+} from './ai';
+import { RealtimeHub } from './realtime';
+import { parseAndValidateCommand, scrubPII } from '../../electron/commandSecurity';
+
+declare global {
+  namespace Express {
+    interface Request {
+      auth?: AuthTokenPayload;
+      device?: {
+        id: string;
+        organization_id: string;
+        hostname: string;
+        os_platform: string;
+      };
+    }
+  }
+}
+
+export interface ServerOptions {
+  dbPath?: string;
+  staticDir?: string;
+}
+
+export interface FixDeskServerInstance {
+  app: express.Express;
+  httpServer: http.Server;
+  db: DatabaseSync;
+  realtime: RealtimeHub;
+  listen: (port: number) => Promise<number>;
+  close: () => Promise<void>;
+}
+
+function computeSlaDeadline(priority: string): string {
+  const hours = priority === 'High' ? 4 : priority === 'Low' ? 72 : 24;
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+function computeSlaStatus(
+  slaDeadline?: string | null,
+  status?: string
+): 'Met' | 'Breached' | 'Warning' {
+  if (!slaDeadline) return 'Met';
+  if (status === 'Resolved' || status === 'AI Resolved' || status === 'Self-Healed') return 'Met';
+  const remaining = new Date(slaDeadline).getTime() - Date.now();
+  if (remaining <= 0) return 'Breached';
+  if (remaining <= 2 * 60 * 60 * 1000) return 'Warning';
+  return 'Met';
+}
+
+function makeAvatar(name: string): string {
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+  return initials || 'U';
+}
+
+function slugify(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32);
+  return `${base || 'org'}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerInstance {
+  const dbPath =
+    options.dbPath ||
+    process.env.FIXDESK_DB_PATH ||
+    path.join(process.cwd(), 'data', 'fixdesk.sqlite');
+  const db = createDatabase(dbPath);
+  const app = express();
+  const httpServer = http.createServer(app);
+  const realtime = new RealtimeHub(httpServer, db);
+
+  app.use(cors());
+  app.use(express.json({ limit: '25mb' }));
+
+  // --- Helpers ---
+
+  const writeAudit = (
+    orgId: string,
+    actorName: string,
+    action: string,
+    target: string,
+    outcome: 'Success' | 'Failure' | 'Blocked',
+    reason?: string
+  ) => {
+    db.prepare(
+      `INSERT INTO audit_logs (id, organization_id, actor_name, action, target, outcome, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      generateId('AUD'),
+      orgId,
+      actorName,
+      action,
+      scrubPII(target),
+      outcome,
+      reason || null,
+      new Date().toISOString()
+    );
+  };
+
+  const getOrgApiKey = (orgId: string): string | null => {
+    const row = db
+      .prepare('SELECT gemini_api_key_enc FROM organizations WHERE id = ?')
+      .get(orgId) as { gemini_api_key_enc?: string | null } | undefined;
+    const decrypted = row?.gemini_api_key_enc ? decryptSecret(row.gemini_api_key_enc) : null;
+    return resolveApiKey(decrypted);
+  };
+
+  const mapTicketRow = (row: any, includeInternal: boolean) => {
+    const activities = db
+      .prepare(
+        `SELECT id, type, message, user_name, is_internal, created_at
+         FROM ticket_activities
+         WHERE ticket_id = ? ${includeInternal ? '' : 'AND is_internal = 0'}
+         ORDER BY created_at ASC`
+      )
+      .all(row.id) as any[];
+
+    return {
+      id: row.id,
+      workspaceId: row.organization_id,
+      deviceId: row.device_id || undefined,
+      title: row.title,
+      description: row.description,
+      category: row.category,
+      status: row.status,
+      priority: row.priority,
+      sentiment: row.sentiment || 'Neutral',
+      reportedBy: row.reporter_name,
+      reporterId: row.reporter_id || undefined,
+      assignedTo: row.assigned_to_name || undefined,
+      assignedToId: row.assigned_to_id || undefined,
+      resolution: row.resolution || undefined,
+      mitigationCommand: row.mitigation_command || undefined,
+      slaDeadline: row.sla_deadline || undefined,
+      slaStatus: computeSlaStatus(row.sla_deadline, row.status),
+      logs: JSON.parse(row.logs_json || '[]'),
+      attachments: JSON.parse(row.attachments_json || '[]'),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      activities: activities.map((a) => ({
+        id: a.id,
+        timestamp: a.created_at,
+        type: a.type,
+        message: a.message,
+        user: a.user_name,
+        isInternal: Boolean(a.is_internal),
+      })),
+    };
+  };
+
+  const evaluateOrgAutomationRules = (orgId: string, trigger: string, context: Record<string, any>) => {
+    const rules = db
+      .prepare(
+        'SELECT * FROM automation_rules WHERE organization_id = ? AND is_enabled = 1 AND trigger_type = ?'
+      )
+      .all(orgId, trigger) as any[];
+
+    for (const rule of rules) {
+      const conditions = JSON.parse(rule.conditions_json || '[]') as Array<{
+        field: string;
+        operator: string;
+        value: any;
+      }>;
+      const matches = conditions.every((cond) => {
+        const val = context[cond.field];
+        if (val === undefined || val === null) return false;
+        switch (cond.operator) {
+          case 'equals':
+            return String(val).toLowerCase() === String(cond.value).toLowerCase();
+          case 'contains':
+            return String(val).toLowerCase().includes(String(cond.value).toLowerCase());
+          case 'greater_than':
+            return Number(val) > Number(cond.value);
+          case 'less_than':
+            return Number(val) < Number(cond.value);
+          default:
+            return false;
+        }
+      });
+
+      if (!matches) continue;
+
+      const actions = JSON.parse(rule.actions_json || '[]') as Array<{
+        type: string;
+        params: Record<string, any>;
+      }>;
+
+      for (const action of actions) {
+        if (action.type === 'SET_PRIORITY' && context.id && action.params.priority) {
+          db.prepare('UPDATE tickets SET priority = ?, updated_at = ? WHERE id = ? AND organization_id = ?').run(
+            action.params.priority,
+            new Date().toISOString(),
+            context.id,
+            orgId
+          );
+        } else if (action.type === 'ASSIGN_TICKET' && context.id && action.params.assignee) {
+          db.prepare(
+            'UPDATE tickets SET assigned_to_name = ?, updated_at = ? WHERE id = ? AND organization_id = ?'
+          ).run(action.params.assignee, new Date().toISOString(), context.id, orgId);
+        } else if (action.type === 'POST_NOTE' && context.id && action.params.message) {
+          db.prepare(
+            `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_name, is_internal, created_at)
+             VALUES (?, ?, ?, 'note', ?, 'FixDesk AI (Automation)', 1, ?)`
+          ).run(generateId('ACT'), context.id, orgId, action.params.message, new Date().toISOString());
+        } else if (action.type === 'RESOLVE_TICKET' && context.id) {
+          const resText = action.params.resolution || `Resolved automatically by rule "${rule.name}".`;
+          db.prepare(
+            "UPDATE tickets SET status = 'AI Resolved', resolution = ?, updated_at = ? WHERE id = ? AND organization_id = ?"
+          ).run(resText, new Date().toISOString(), context.id, orgId);
+        }
+      }
+
+      db.prepare(
+        'UPDATE automation_rules SET execution_count = execution_count + 1, last_executed_at = ? WHERE id = ?'
+      ).run(new Date().toISOString(), rule.id);
+    }
+  };
+
+  // --- Auth Middleware ---
+
+  const requireAuth = (req: Request, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const payload = verifyJwt(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    req.auth = payload;
+    next();
+  };
+
+  const requireRoles = (...roles: UserRole[]) => {
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (!req.auth || !roles.includes(req.auth.role)) {
+        res.status(403).json({ error: 'Insufficient permissions for this action' });
+        return;
+      }
+      next();
+    };
+  };
+
+  const requireDevice = (req: Request, res: Response, next: NextFunction) => {
+    const rawToken = String(req.headers['x-device-token'] || '');
+    if (!rawToken) {
+      res.status(401).json({ error: 'Missing X-Device-Token header' });
+      return;
+    }
+    const row = db
+      .prepare('SELECT id, organization_id, hostname, os_platform FROM devices WHERE device_token_hash = ?')
+      .get(hashOpaqueToken(rawToken)) as any;
+    if (!row) {
+      res.status(401).json({ error: 'Invalid device token' });
+      return;
+    }
+    req.device = row;
+    next();
+  };
+
+  // --- Health ---
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', version: '0.2.0', timestamp: new Date().toISOString() });
+  });
+
+  // --- Auth & Organization Routes ---
+
+  app.post('/api/auth/register', (req, res) => {
+    const { organizationName, name, email, password } = req.body || {};
+    if (!organizationName?.trim() || !name?.trim() || !email?.trim() || !password || password.length < 6) {
+      res.status(400).json({
+        error: 'organizationName, name, email, and password (min 6 chars) are required.',
+      });
+      return;
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const orgId = generateId('ORG');
+    const userId = generateId('USR');
+    const enrollmentToken = generateOpaqueToken('fxenroll');
+    const webhookSecret = generateOpaqueToken('fxhook');
+    const avatar = makeAvatar(name);
+
+    db.prepare(
+      `INSERT INTO organizations (id, name, slug, enrollment_token, webhook_secret, ai_ops_policy, created_at)
+       VALUES (?, ?, ?, ?, ?, 'manual', ?)`
+    ).run(orgId, organizationName.trim(), slugify(organizationName), enrollmentToken, webhookSecret, now);
+
+    db.prepare(
+      `INSERT INTO users (id, organization_id, email, name, avatar, role, password_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, 'org_admin', ?, ?)`
+    ).run(userId, orgId, normalizedEmail, name.trim(), avatar, hashPassword(password), now);
+
+    // Seed default automation rule for the new org
+    db.prepare(
+      `INSERT INTO automation_rules (id, organization_id, name, description, is_enabled, trigger_type, conditions_json, actions_json, execution_count, created_at)
+       VALUES (?, ?, ?, ?, 1, 'TICKET_CREATED', ?, ?, 0, ?)`
+    ).run(
+      generateId('RULE'),
+      orgId,
+      'VPN Frustration Escalation',
+      'Escalate priority to High when a VPN ticket reports frustrated sentiment.',
+      JSON.stringify([
+        { field: 'title', operator: 'contains', value: 'VPN' },
+        { field: 'sentiment', operator: 'equals', value: 'Frustrated' },
+      ]),
+      JSON.stringify([
+        { type: 'SET_PRIORITY', params: { priority: 'High' } },
+        {
+          type: 'POST_NOTE',
+          params: { message: 'Auto-escalated due to frustrated VPN report.' },
+        },
+      ]),
+      now
+    );
+
+    writeAudit(orgId, name.trim(), 'ORG_CREATED', organizationName.trim(), 'Success');
+
+    const token = signJwt({
+      sub: userId,
+      orgId,
+      role: 'org_admin',
+      email: normalizedEmail,
+      name: name.trim(),
+    });
+
+    res.status(201).json({
+      token,
+      user: { id: userId, email: normalizedEmail, name: name.trim(), avatar, role: 'org_admin' },
+      organization: {
+        id: orgId,
+        name: organizationName.trim(),
+        enrollmentToken,
+        webhookSecret,
+        aiOpsPolicy: 'manual',
+        hasGeminiApiKey: Boolean(resolveApiKey(null)),
+      },
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { email, password } = req.body || {};
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const user = db
+      .prepare('SELECT * FROM users WHERE email = ?')
+      .get(String(email).trim().toLowerCase()) as any;
+    if (!user || !verifyPassword(String(password), user.password_hash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const org = db
+      .prepare('SELECT * FROM organizations WHERE id = ?')
+      .get(user.organization_id) as any;
+
+    const token = signJwt({
+      sub: user.id,
+      orgId: user.organization_id,
+      role: user.role,
+      email: user.email,
+      name: user.name,
+    });
+
+    writeAudit(user.organization_id, user.name, 'USER_LOGIN', user.email, 'Success');
+
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        avatar: user.avatar,
+        role: user.role,
+      },
+      organization: {
+        id: org.id,
+        name: org.name,
+        aiOpsPolicy: org.ai_ops_policy,
+        hasGeminiApiKey: Boolean(getOrgApiKey(org.id)),
+        ...(user.role === 'org_admin'
+          ? { enrollmentToken: org.enrollment_token, webhookSecret: org.webhook_secret }
+          : {}),
+      },
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    const user = db.prepare('SELECT id, email, name, avatar, role, organization_id FROM users WHERE id = ?').get(req.auth!.sub) as any;
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(user.organization_id) as any;
+    res.json({
+      user: { id: user.id, email: user.email, name: user.name, avatar: user.avatar, role: user.role },
+      organization: {
+        id: org.id,
+        name: org.name,
+        aiOpsPolicy: org.ai_ops_policy,
+        hasGeminiApiKey: Boolean(getOrgApiKey(org.id)),
+        ...(user.role === 'org_admin'
+          ? { enrollmentToken: org.enrollment_token, webhookSecret: org.webhook_secret }
+          : {}),
+      },
+    });
+  });
+
+  app.patch('/api/org', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { name, aiOpsPolicy, geminiApiKey } = req.body || {};
+    const orgId = req.auth!.orgId;
+
+    if (name && typeof name === 'string' && name.trim()) {
+      db.prepare('UPDATE organizations SET name = ? WHERE id = ?').run(name.trim(), orgId);
+    }
+    if (aiOpsPolicy === 'manual' || aiOpsPolicy === 'autonomous') {
+      db.prepare('UPDATE organizations SET ai_ops_policy = ? WHERE id = ?').run(aiOpsPolicy, orgId);
+    }
+    if (typeof geminiApiKey === 'string' && geminiApiKey.trim()) {
+      db.prepare('UPDATE organizations SET gemini_api_key_enc = ? WHERE id = ?').run(
+        encryptSecret(geminiApiKey.trim()),
+        orgId
+      );
+      writeAudit(orgId, req.auth!.name, 'ORG_API_KEY_UPDATED', 'Gemini API Key', 'Success');
+    }
+
+    const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(orgId) as any;
+    res.json({
+      id: org.id,
+      name: org.name,
+      aiOpsPolicy: org.ai_ops_policy,
+      enrollmentToken: org.enrollment_token,
+      webhookSecret: org.webhook_secret,
+      hasGeminiApiKey: Boolean(getOrgApiKey(orgId)),
+    });
+  });
+
+  app.post('/api/org/enrollment-token/rotate', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const nextToken = generateOpaqueToken('fxenroll');
+    db.prepare('UPDATE organizations SET enrollment_token = ? WHERE id = ?').run(
+      nextToken,
+      req.auth!.orgId
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'ENROLLMENT_TOKEN_ROTATED', 'Organization', 'Success');
+    res.json({ enrollmentToken: nextToken });
+  });
+
+  app.get('/api/org/users', requireAuth, requireRoles('org_admin', 'technician'), (req, res) => {
+    const users = db
+      .prepare('SELECT id, email, name, avatar, role, created_at FROM users WHERE organization_id = ? ORDER BY created_at ASC')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        avatar: u.avatar,
+        role: u.role,
+        createdAt: u.created_at,
+      }))
+    );
+  });
+
+  app.post('/api/org/users', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { name, email, password, role } = req.body || {};
+    const validRoles: UserRole[] = ['end_user', 'technician', 'org_admin'];
+    if (!name?.trim() || !email?.trim() || !password || password.length < 6 || !validRoles.includes(role)) {
+      res.status(400).json({ error: 'Valid name, email, password (min 6 chars), and role are required.' });
+      return;
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail)) {
+      res.status(409).json({ error: 'Email already registered.' });
+      return;
+    }
+
+    const id = generateId('USR');
+    const avatar = makeAvatar(name);
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO users (id, organization_id, email, name, avatar, role, password_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, req.auth!.orgId, normalizedEmail, name.trim(), avatar, role, hashPassword(password), now);
+
+    writeAudit(req.auth!.orgId, req.auth!.name, 'USER_CREATED', `${normalizedEmail} (${role})`, 'Success');
+
+    res.status(201).json({
+      id,
+      email: normalizedEmail,
+      name: name.trim(),
+      avatar,
+      role,
+      createdAt: now,
+    });
+  });
+
+  // --- Tickets & Inbound Webhook ---
+
+  app.get('/api/tickets', requireAuth, (req, res) => {
+    const isStaffOnly = req.auth!.role === 'end_user';
+    const rows = isStaffOnly
+      ? (db
+          .prepare('SELECT * FROM tickets WHERE organization_id = ? AND reporter_id = ? ORDER BY created_at DESC')
+          .all(req.auth!.orgId, req.auth!.sub) as any[])
+      : (db
+          .prepare('SELECT * FROM tickets WHERE organization_id = ? ORDER BY created_at DESC')
+          .all(req.auth!.orgId) as any[]);
+
+    res.json(rows.map((r) => mapTicketRow(r, !isStaffOnly)));
+  });
+
+  app.post('/api/tickets', requireAuth, async (req, res) => {
+    const { title, description, priority, category, sentiment, status, resolution, deviceId, logs, attachments } =
+      req.body || {};
+
+    if (!title?.trim() || !description?.trim()) {
+      res.status(400).json({ error: 'Title and description are required.' });
+      return;
+    }
+
+    const orgId = req.auth!.orgId;
+    const triage =
+      priority && category
+        ? { priority, category, sentiment: sentiment || 'Neutral' }
+        : await aiTriageTicket(getOrgApiKey(orgId), title, description);
+
+    const id = generateId('TICK');
+    const now = new Date().toISOString();
+    const finalPriority = priority || triage.priority;
+    const finalCategory = category || triage.category;
+    const finalSentiment = sentiment || triage.sentiment || 'Neutral';
+    const finalStatus = status || 'New';
+
+    db.prepare(
+      `INSERT INTO tickets (
+        id, organization_id, device_id, reporter_id, reporter_name,
+        title, description, category, status, priority, sentiment,
+        resolution, sla_deadline, logs_json, attachments_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      orgId,
+      deviceId || null,
+      req.auth!.sub,
+      req.auth!.name,
+      title.trim(),
+      description.trim(),
+      finalCategory,
+      finalStatus,
+      finalPriority,
+      finalSentiment,
+      resolution || null,
+      computeSlaDeadline(finalPriority),
+      JSON.stringify(Array.isArray(logs) ? logs : []),
+      JSON.stringify(Array.isArray(attachments) ? attachments : []),
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+       VALUES (?, ?, ?, 'note', ?, ?, 'FixDesk AI', 0, ?)`
+    ).run(
+      generateId('ACT'),
+      id,
+      orgId,
+      `Ticket created and categorized as ${finalCategory} (${finalPriority} priority).`,
+      req.auth!.sub,
+      now
+    );
+
+    evaluateOrgAutomationRules(orgId, 'TICKET_CREATED', {
+      id,
+      title: title.trim(),
+      description: description.trim(),
+      priority: finalPriority,
+      sentiment: finalSentiment,
+      category: finalCategory,
+    });
+
+    if (finalSentiment === 'Frustrated') {
+      evaluateOrgAutomationRules(orgId, 'USER_SENTIMENT_NEGATIVE', {
+        id,
+        title: title.trim(),
+        description: description.trim(),
+        priority: finalPriority,
+        sentiment: finalSentiment,
+      });
+    }
+
+    const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
+    const created = mapTicketRow(row, req.auth!.role !== 'end_user');
+    realtime.broadcastToOrg(orgId, 'ticket:created', created, ['technician', 'org_admin']);
+    res.status(201).json(created);
+  });
+
+  app.get('/api/tickets/:id', requireAuth, (req, res) => {
+    const row = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!row) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    if (req.auth!.role === 'end_user' && row.reporter_id !== req.auth!.sub) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    res.json(mapTicketRow(row, req.auth!.role !== 'end_user'));
+  });
+
+  app.patch('/api/tickets/:id', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const orgId = req.auth!.orgId;
+    const existing = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+
+    const { status, priority, assignedTo, assignedToId, resolution, logs } = req.body || {};
+    const now = new Date().toISOString();
+    const nextStatus = status ?? existing.status;
+    const nextPriority = priority ?? existing.priority;
+    const nextAssignedName = assignedTo !== undefined ? assignedTo : existing.assigned_to_name;
+    const nextAssignedId = assignedToId !== undefined ? assignedToId : existing.assigned_to_id;
+    const nextResolution = resolution !== undefined ? resolution : existing.resolution;
+    const nextLogs = logs !== undefined ? JSON.stringify(logs) : existing.logs_json;
+
+    db.prepare(
+      `UPDATE tickets
+       SET status = ?, priority = ?, assigned_to_name = ?, assigned_to_id = ?, resolution = ?, logs_json = ?, updated_at = ?
+       WHERE id = ? AND organization_id = ?`
+    ).run(
+      nextStatus,
+      nextPriority,
+      nextAssignedName,
+      nextAssignedId,
+      nextResolution,
+      nextLogs,
+      now,
+      existing.id,
+      orgId
+    );
+
+    if (status && status !== existing.status) {
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      ).run(
+        generateId('ACT'),
+        existing.id,
+        orgId,
+        nextStatus === 'Resolved' ? 'resolution' : 'status_change',
+        nextStatus === 'Resolved' && nextResolution
+          ? `Resolved issue: ${nextResolution}`
+          : `Changed status from ${existing.status} to ${nextStatus}`,
+        req.auth!.sub,
+        req.auth!.name,
+        now
+      );
+    }
+
+    if (assignedTo && assignedTo !== existing.assigned_to_name) {
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, 'assignment', ?, ?, ?, 0, ?)`
+      ).run(
+        generateId('ACT'),
+        existing.id,
+        orgId,
+        `Assigned ticket to ${assignedTo}`,
+        req.auth!.sub,
+        req.auth!.name,
+        now
+      );
+    }
+
+    const updated = mapTicketRow(
+      db.prepare('SELECT * FROM tickets WHERE id = ?').get(existing.id),
+      true
+    );
+    realtime.broadcastToOrg(orgId, 'ticket:updated', updated);
+    res.json(updated);
+  });
+
+  app.post('/api/tickets/:id/comments', requireAuth, (req, res) => {
+    const { message, isInternal } = req.body || {};
+    if (!message?.trim()) {
+      res.status(400).json({ error: 'Comment message is required.' });
+      return;
+    }
+
+    const orgId = req.auth!.orgId;
+    const ticket = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!ticket) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    if (req.auth!.role === 'end_user' && ticket.reporter_id !== req.auth!.sub) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const internalFlag = req.auth!.role !== 'end_user' && Boolean(isInternal) ? 1 : 0;
+    const now = new Date().toISOString();
+    const actId = generateId('ACT');
+
+    db.prepare(
+      `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+       VALUES (?, ?, ?, 'note', ?, ?, ?, ?, ?)`
+    ).run(actId, ticket.id, orgId, message.trim(), req.auth!.sub, req.auth!.name, internalFlag, now);
+
+    db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now, ticket.id);
+
+    const updated = mapTicketRow(
+      db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticket.id),
+      req.auth!.role !== 'end_user'
+    );
+    realtime.broadcastToOrg(
+      orgId,
+      'ticket:updated',
+      updated,
+      internalFlag ? ['technician', 'org_admin'] : undefined
+    );
+    res.status(201).json(updated);
+  });
+
+  app.post('/api/tickets/bulk-status', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const { ticketIds, status } = req.body || {};
+    if (!Array.isArray(ticketIds) || !status) {
+      res.status(400).json({ error: 'ticketIds array and status are required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const stmt = db.prepare(
+      'UPDATE tickets SET status = ?, updated_at = ? WHERE id = ? AND organization_id = ?'
+    );
+    for (const id of ticketIds) {
+      stmt.run(status, now, String(id), req.auth!.orgId);
+    }
+    res.json({ updated: ticketIds.length });
+  });
+
+  // Inbound Email / Slack / Teams / Webhook-to-Ticket
+  app.post('/api/webhooks/inbound-ticket', async (req, res) => {
+    const secret = String(req.headers['x-fixdesk-webhook-secret'] || '');
+    if (!secret) {
+      res.status(401).json({ error: 'Missing X-FixDesk-Webhook-Secret header' });
+      return;
+    }
+    const org = db
+      .prepare('SELECT * FROM organizations WHERE webhook_secret = ?')
+      .get(secret) as any;
+    if (!org) {
+      res.status(401).json({ error: 'Invalid webhook secret' });
+      return;
+    }
+
+    const { title, description, reporterName, source } = req.body || {};
+    if (!title?.trim() || !description?.trim()) {
+      res.status(400).json({ error: 'title and description are required' });
+      return;
+    }
+
+    const triage = await aiTriageTicket(getOrgApiKey(org.id), title, description);
+    const id = generateId('TICK');
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO tickets (
+        id, organization_id, reporter_name, title, description,
+        category, status, priority, sentiment, sla_deadline, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'New', ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      org.id,
+      reporterName?.trim() || `Inbound (${source || 'Webhook'})`,
+      title.trim(),
+      description.trim(),
+      triage.category,
+      triage.priority,
+      triage.sentiment,
+      computeSlaDeadline(triage.priority),
+      now,
+      now
+    );
+
+    const created = mapTicketRow(db.prepare('SELECT * FROM tickets WHERE id = ?').get(id), true);
+    realtime.broadcastToOrg(org.id, 'ticket:created', created, ['technician', 'org_admin']);
+    res.status(201).json(created);
+  });
+
+  // --- Endpoint Devices & Remote Diagnostic Queue ---
+
+  app.post('/api/devices/enroll', (req, res) => {
+    const {
+      enrollmentToken,
+      hostname,
+      osPlatform,
+      osDistro,
+      osRelease,
+      arch,
+      cpuModel,
+      totalMemory,
+      loggedInUser,
+      agentVersion,
+    } = req.body || {};
+
+    if (!enrollmentToken || !hostname || !osPlatform) {
+      res.status(400).json({ error: 'enrollmentToken, hostname, and osPlatform are required.' });
+      return;
+    }
+
+    const org = db
+      .prepare('SELECT id, name FROM organizations WHERE enrollment_token = ?')
+      .get(String(enrollmentToken).trim()) as { id: string; name: string } | undefined;
+
+    if (!org) {
+      res.status(401).json({ error: 'Invalid enrollment token.' });
+      return;
+    }
+
+    const deviceId = generateId('DEV');
+    const deviceToken = generateOpaqueToken('fxd');
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO devices (
+        id, organization_id, device_token_hash, hostname, os_platform, os_distro, os_release,
+        arch, cpu_model, total_memory, logged_in_user, ip_address, agent_version, last_seen_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      deviceId,
+      org.id,
+      hashOpaqueToken(deviceToken),
+      hostname,
+      osPlatform,
+      osDistro || null,
+      osRelease || null,
+      arch || null,
+      cpuModel || null,
+      totalMemory || null,
+      loggedInUser || null,
+      req.ip || null,
+      agentVersion || '0.2.0',
+      now,
+      now
+    );
+
+    writeAudit(org.id, loggedInUser || hostname, 'DEVICE_ENROLLED', hostname, 'Success');
+
+    res.status(201).json({
+      deviceId,
+      deviceToken,
+      organizationId: org.id,
+      organizationName: org.name,
+    });
+  });
+
+  app.post('/api/devices/heartbeat', requireDevice, (req, res) => {
+    const { cpuUsage = 0, memUsage = 0, diskUsage = 0, loggedInUser, ipAddress } = req.body || {};
+    const now = new Date().toISOString();
+    const device = req.device!;
+
+    db.prepare(
+      `UPDATE devices
+       SET cpu_usage = ?, mem_usage = ?, disk_usage = ?, logged_in_user = COALESCE(?, logged_in_user),
+           ip_address = COALESCE(?, ip_address), last_seen_at = ?
+       WHERE id = ?`
+    ).run(
+      Math.round(Number(cpuUsage) || 0),
+      Math.round(Number(memUsage) || 0),
+      Math.round(Number(diskUsage) || 0),
+      loggedInUser || null,
+      ipAddress || req.ip || null,
+      now,
+      device.id
+    );
+
+    const pendingCommands = db
+      .prepare(
+        "SELECT id, command, issued_by_name, created_at FROM device_commands WHERE device_id = ? AND status = 'pending' ORDER BY created_at ASC"
+      )
+      .all(device.id);
+
+    realtime.broadcastToOrg(
+      device.organization_id,
+      'device:heartbeat',
+      {
+        deviceId: device.id,
+        hostname: device.hostname,
+        cpuUsage: Math.round(Number(cpuUsage) || 0),
+        memUsage: Math.round(Number(memUsage) || 0),
+        diskUsage: Math.round(Number(diskUsage) || 0),
+        lastSeenAt: now,
+      },
+      ['technician', 'org_admin']
+    );
+
+    res.json({ ok: true, pendingCommands });
+  });
+
+  app.get('/api/devices', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM devices WHERE organization_id = ? ORDER BY last_seen_at DESC')
+      .all(req.auth!.orgId) as any[];
+
+    const now = Date.now();
+    res.json(
+      rows.map((d) => ({
+        id: d.id,
+        organizationId: d.organization_id,
+        hostname: d.hostname,
+        osPlatform: d.os_platform,
+        osDistro: d.os_distro,
+        osRelease: d.os_release,
+        arch: d.arch,
+        cpuModel: d.cpu_model,
+        totalMemory: d.total_memory,
+        loggedInUser: d.logged_in_user,
+        ipAddress: d.ip_address,
+        agentVersion: d.agent_version,
+        cpuUsage: d.cpu_usage,
+        memUsage: d.mem_usage,
+        diskUsage: d.disk_usage,
+        lastSeenAt: d.last_seen_at,
+        createdAt: d.created_at,
+        online:
+          realtime.isDeviceConnected(d.id) || now - new Date(d.last_seen_at).getTime() < 120_000,
+      }))
+    );
+  });
+
+  app.post(
+    '/api/devices/:id/commands',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const { command } = req.body || {};
+      const device = db
+        .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.auth!.orgId) as any;
+
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+
+      const validation = parseAndValidateCommand(String(command || ''), device.os_platform);
+      if (validation.ok === false) {
+        const reason = 'reason' in validation ? validation.reason : 'Blocked by security policy.';
+        writeAudit(
+          req.auth!.orgId,
+          req.auth!.name,
+          'REMOTE_COMMAND_BLOCKED',
+          `${device.hostname}: ${String(command || '')}`,
+          'Blocked',
+          reason
+        );
+        res.status(400).json({ error: reason, blocked: true });
+        return;
+      }
+
+      const cmdId = generateId('CMD');
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO device_commands (id, organization_id, device_id, issued_by_user_id, issued_by_name, command, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+      ).run(cmdId, req.auth!.orgId, device.id, req.auth!.sub, req.auth!.name, String(command).trim(), now);
+
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'REMOTE_COMMAND_QUEUED',
+        `${device.hostname}: ${String(command).trim()}`,
+        'Success'
+      );
+
+      realtime.sendToDevice(req.auth!.orgId, device.id, 'device:command', {
+        id: cmdId,
+        command: String(command).trim(),
+        issuedBy: req.auth!.name,
+      });
+
+      res.status(201).json({
+        id: cmdId,
+        deviceId: device.id,
+        command: String(command).trim(),
+        status: 'pending',
+        createdAt: now,
+      });
+    }
+  );
+
+  app.get(
+    '/api/devices/:id/commands',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const rows = db
+        .prepare(
+          'SELECT * FROM device_commands WHERE device_id = ? AND organization_id = ? ORDER BY created_at DESC LIMIT 50'
+        )
+        .all(req.params.id, req.auth!.orgId) as any[];
+      res.json(
+        rows.map((r) => ({
+          id: r.id,
+          deviceId: r.device_id,
+          command: r.command,
+          issuedBy: r.issued_by_name,
+          status: r.status,
+          stdout: r.stdout,
+          stderr: r.stderr,
+          createdAt: r.created_at,
+          completedAt: r.completed_at,
+        }))
+      );
+    }
+  );
+
+  app.post('/api/devices/commands/:commandId/result', requireDevice, (req, res) => {
+    const { status, stdout = '', stderr = '' } = req.body || {};
+    const cmd = db
+      .prepare('SELECT * FROM device_commands WHERE id = ? AND device_id = ?')
+      .get(req.params.commandId, req.device!.id) as any;
+
+    if (!cmd) {
+      res.status(404).json({ error: 'Command not found' });
+      return;
+    }
+
+    const finalStatus =
+      status === 'completed' || status === 'failed' || status === 'blocked' ? status : 'completed';
+    const now = new Date().toISOString();
+    const cleanOut = scrubPII(String(stdout));
+    const cleanErr = scrubPII(String(stderr));
+
+    db.prepare(
+      'UPDATE device_commands SET status = ?, stdout = ?, stderr = ?, completed_at = ? WHERE id = ?'
+    ).run(finalStatus, cleanOut, cleanErr, now, cmd.id);
+
+    writeAudit(
+      req.device!.organization_id,
+      cmd.issued_by_name,
+      'REMOTE_COMMAND_EXECUTED',
+      `${req.device!.hostname}: ${cmd.command}`,
+      finalStatus === 'completed' ? 'Success' : finalStatus === 'blocked' ? 'Blocked' : 'Failure',
+      cleanErr || undefined
+    );
+
+    realtime.broadcastToOrg(
+      req.device!.organization_id,
+      'device:command_result',
+      {
+        id: cmd.id,
+        deviceId: req.device!.id,
+        command: cmd.command,
+        status: finalStatus,
+        stdout: cleanOut,
+        stderr: cleanErr,
+        completedAt: now,
+      },
+      ['technician', 'org_admin']
+    );
+
+    res.json({ ok: true });
+  });
+
+  // --- Knowledge Base ---
+
+  app.get('/api/solutions', requireAuth, (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM solutions WHERE organization_id = ? ORDER BY created_at DESC')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        workspaceId: r.organization_id,
+        sourceTicketId: r.source_ticket_id || undefined,
+        problemDescription: r.problem_description,
+        solutionDescription: r.solution_description,
+        tags: JSON.parse(r.tags_json || '[]'),
+        actions: JSON.parse(r.actions_json || '[]'),
+        executableActions: JSON.parse(r.executable_actions_json || '[]'),
+      }))
+    );
+  });
+
+  app.post('/api/solutions', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const { problemDescription, solutionDescription, tags, actions, executableActions, sourceTicketId } =
+      req.body || {};
+    if (!problemDescription?.trim() || !solutionDescription?.trim()) {
+      res.status(400).json({ error: 'problemDescription and solutionDescription are required.' });
+      return;
+    }
+
+    const id = generateId('SOL');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO solutions (
+        id, organization_id, source_ticket_id, problem_description, solution_description,
+        tags_json, actions_json, executable_actions_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      req.auth!.orgId,
+      sourceTicketId || null,
+      problemDescription.trim(),
+      solutionDescription.trim(),
+      JSON.stringify(Array.isArray(tags) ? tags : []),
+      JSON.stringify(Array.isArray(actions) ? actions : []),
+      JSON.stringify(Array.isArray(executableActions) ? executableActions : []),
+      now
+    );
+
+    res.status(201).json({
+      id,
+      workspaceId: req.auth!.orgId,
+      sourceTicketId,
+      problemDescription: problemDescription.trim(),
+      solutionDescription: solutionDescription.trim(),
+      tags: Array.isArray(tags) ? tags : [],
+      actions: Array.isArray(actions) ? actions : [],
+      executableActions: Array.isArray(executableActions) ? executableActions : [],
+    });
+  });
+
+  // --- Automation Rules ---
+
+  app.get('/api/automation-rules', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM automation_rules WHERE organization_id = ? ORDER BY created_at DESC')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        workspaceId: r.organization_id,
+        name: r.name,
+        description: r.description,
+        isEnabled: Boolean(r.is_enabled),
+        trigger: r.trigger_type,
+        conditions: JSON.parse(r.conditions_json || '[]'),
+        actions: JSON.parse(r.actions_json || '[]'),
+        executionCount: r.execution_count,
+        lastExecutedAt: r.last_executed_at || undefined,
+      }))
+    );
+  });
+
+  app.post('/api/automation-rules', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { name, description, trigger, conditions, actions, isEnabled = true } = req.body || {};
+    if (!name?.trim() || !trigger) {
+      res.status(400).json({ error: 'name and trigger are required.' });
+      return;
+    }
+    const id = generateId('RULE');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO automation_rules (
+        id, organization_id, name, description, is_enabled, trigger_type,
+        conditions_json, actions_json, execution_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(
+      id,
+      req.auth!.orgId,
+      name.trim(),
+      description || '',
+      isEnabled ? 1 : 0,
+      trigger,
+      JSON.stringify(Array.isArray(conditions) ? conditions : []),
+      JSON.stringify(Array.isArray(actions) ? actions : []),
+      now
+    );
+
+    res.status(201).json({
+      id,
+      workspaceId: req.auth!.orgId,
+      name: name.trim(),
+      description: description || '',
+      isEnabled: Boolean(isEnabled),
+      trigger,
+      conditions: Array.isArray(conditions) ? conditions : [],
+      actions: Array.isArray(actions) ? actions : [],
+      executionCount: 0,
+    });
+  });
+
+  app.patch('/api/automation-rules/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM automation_rules WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Rule not found' });
+      return;
+    }
+    const { name, description, isEnabled, trigger, conditions, actions } = req.body || {};
+    db.prepare(
+      `UPDATE automation_rules
+       SET name = ?, description = ?, is_enabled = ?, trigger_type = ?, conditions_json = ?, actions_json = ?
+       WHERE id = ? AND organization_id = ?`
+    ).run(
+      name ?? existing.name,
+      description ?? existing.description,
+      isEnabled !== undefined ? (isEnabled ? 1 : 0) : existing.is_enabled,
+      trigger ?? existing.trigger_type,
+      conditions !== undefined ? JSON.stringify(conditions) : existing.conditions_json,
+      actions !== undefined ? JSON.stringify(actions) : existing.actions_json,
+      existing.id,
+      req.auth!.orgId
+    );
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/automation-rules/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    db.prepare('DELETE FROM automation_rules WHERE id = ? AND organization_id = ?').run(
+      req.params.id,
+      req.auth!.orgId
+    );
+    res.json({ ok: true });
+  });
+
+  // --- Audit Logs ---
+
+  app.get('/api/audit-logs', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM audit_logs WHERE organization_id = ? ORDER BY created_at DESC LIMIT 200')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        timestamp: r.created_at,
+        user: r.actor_name,
+        command: `${r.action}: ${r.target}`,
+        outcome: r.outcome,
+        reason: r.reason || undefined,
+      }))
+    );
+  });
+
+  app.get('/api/audit-logs/export', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const format = req.query.format === 'csv' ? 'csv' : 'json';
+    const rows = db
+      .prepare('SELECT * FROM audit_logs WHERE organization_id = ? ORDER BY created_at DESC LIMIT 1000')
+      .all(req.auth!.orgId) as any[];
+
+    if (format === 'csv') {
+      const header = 'Timestamp,Operator,Action,Target,Outcome,Reason\n';
+      const body = rows
+        .map(
+          (r) =>
+            `"${r.created_at}","${String(r.actor_name).replace(/"/g, '""')}","${r.action}","${String(
+              r.target
+            ).replace(/"/g, '""')}","${r.outcome}","${String(r.reason || '').replace(/"/g, '""')}"`
+        )
+        .join('\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="fixdesk-audit-logs.csv"');
+      res.send(header + body);
+      return;
+    }
+
+    res.json({ exportedAt: new Date().toISOString(), organizationId: req.auth!.orgId, auditLogs: rows });
+  });
+
+  // --- Remote ICE/TURN Config ---
+
+  app.get('/api/remote/ice-servers', requireAuth, (_req, res) => {
+    const iceServers: Array<{ urls: string; username?: string; credential?: string }> = [
+      { urls: process.env.STUN_URL || 'stun:stun.l.google.com:19302' },
+    ];
+    if (process.env.TURN_URL) {
+      iceServers.push({
+        urls: process.env.TURN_URL,
+        username: process.env.TURN_USERNAME || undefined,
+        credential: process.env.TURN_CREDENTIAL || undefined,
+      });
+    }
+    res.json({ iceServers });
+  });
+
+  // --- Centralized AI Proxy ---
+
+  app.post('/api/ai/chat', requireAuth, async (req, res) => {
+    try {
+      const { message, history, screenshot } = req.body || {};
+      const reply = await aiChat(getOrgApiKey(req.auth!.orgId), String(message || ''), history, screenshot);
+      res.json({ reply });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'AI chat failed' });
+    }
+  });
+
+  app.post('/api/ai/triage', requireAuth, async (req, res) => {
+    const { title, description } = req.body || {};
+    const result = await aiTriageTicket(
+      getOrgApiKey(req.auth!.orgId),
+      String(title || ''),
+      String(description || '')
+    );
+    res.json(result);
+  });
+
+  app.post('/api/ai/ticket-assist', requireAuth, async (req, res) => {
+    const { action, ticket, question } = req.body || {};
+    const result = await aiTicketAssist(
+      getOrgApiKey(req.auth!.orgId),
+      action || 'ask',
+      ticket || {},
+      question
+    );
+    res.json({ result });
+  });
+
+  app.post('/api/ai/system-health', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const rows = db
+      .prepare('SELECT id, title, priority, status, category, created_at FROM tickets WHERE organization_id = ? ORDER BY created_at DESC LIMIT 40')
+      .all(req.auth!.orgId);
+    const health = await aiSystemHealth(getOrgApiKey(req.auth!.orgId), rows);
+    res.json(health);
+  });
+
+  app.post('/api/ai/diagnose', requireAuth, async (req, res) => {
+    const { prompt, history, videoBase64 } = req.body || {};
+    const result = await aiDiagnoseIssue(
+      getOrgApiKey(req.auth!.orgId),
+      String(prompt || ''),
+      Array.isArray(history) ? history : [],
+      videoBase64
+    );
+    res.json(result);
+  });
+
+  // --- Static Web Admin Portal (production / Docker self-hosting) ---
+
+  const staticDir = options.staticDir || path.join(process.cwd(), 'dist');
+  if (fs.existsSync(staticDir)) {
+    app.use(express.static(staticDir));
+    app.get(/^(?!\/api\/|\/ws).*/, (_req, res) => {
+      res.sendFile(path.join(staticDir, 'index.html'));
+    });
+  }
+
+  return {
+    app,
+    httpServer,
+    db,
+    realtime,
+    listen: (port: number) =>
+      new Promise<number>((resolve) => {
+        httpServer.listen(port, () => {
+          const addr = httpServer.address();
+          resolve(typeof addr === 'object' && addr ? addr.port : port);
+        });
+      }),
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        realtime.close();
+        httpServer.close((err) => {
+          db.close();
+          if (err) reject(err);
+          else resolve();
+        });
+      }),
+  };
+}

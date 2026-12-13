@@ -17,9 +17,10 @@ interface SidebarProps {
   setPage: (page: Page) => void;
   onReportIssue: () => void;
   role: 'staff' | 'admin';
-  onRoleToggle: () => void;
+  onRoleToggle?: () => void;
   tickets: Ticket[];
   userName: string;
+  isCloudMode?: boolean;
 }
 
 const navItems = [
@@ -31,7 +32,8 @@ const navItems = [
 ];
 
 const adminNavItems = [
-  { name: 'Remote Control', icon: ComputerDesktopIcon, page: 'remote' as Page },
+  { name: 'Fleet Devices', icon: ComputerDesktopIcon, page: 'devices' as Page },
+  { name: 'Remote Control', icon: UserGroupIcon, page: 'remote' as Page },
   { name: 'Automation Rules', icon: BoltIcon, page: 'automation-rules' as Page },
   { name: 'Security & Audit', icon: ShieldCheckIcon, page: 'security-center' as Page },
 ];
@@ -44,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRoleToggle,
   tickets,
   userName,
+  isCloudMode = false,
 }) => {
   const unassignedCount = tickets.filter(
     (t) =>
@@ -143,20 +146,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         <div className="space-y-4">
-          <button
-            onClick={onRoleToggle}
-            className="w-full flex items-center justify-between px-4 py-2 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors group"
-          >
-            <div className="flex items-center gap-2">
-              <div
-                className={`w-2 h-2 rounded-full ${role === 'admin' ? 'bg-red-500' : 'bg-green-500'}`}
-              ></div>
-              <span className="text-sm font-medium text-slate-700 dark:text-slate-200 capitalize">
-                {role} Mode
-              </span>
+          {onRoleToggle ? (
+            <button
+              onClick={onRoleToggle}
+              className="w-full flex items-center justify-between px-4 py-2 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors group"
+            >
+              <div className="flex items-center gap-2">
+                <div
+                  className={`w-2 h-2 rounded-full ${role === 'admin' ? 'bg-red-500' : 'bg-green-500'}`}
+                ></div>
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-200 capitalize">
+                  {role} Mode
+                </span>
+              </div>
+              <span className="text-xs text-slate-400 group-hover:text-brand-primary">Switch</span>
+            </button>
+          ) : (
+            <div className="w-full flex items-center justify-between px-4 py-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
+                <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  {isCloudMode ? 'Server Synced' : 'Local Mode'}
+                </span>
+              </div>
+              <span className="text-[10px] uppercase font-bold text-emerald-600">{role}</span>
             </div>
-            <span className="text-xs text-slate-400 group-hover:text-brand-primary">Switch</span>
-          </button>
+          )}
 
           <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-lg text-center">
             <p className="text-sm text-slate-600 dark:text-slate-400">

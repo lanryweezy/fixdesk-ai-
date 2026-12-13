@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Card } from './common/Card';
 import { useToast } from '../services/ToastContext';
+import { backend } from '../services/backend';
 import {
     ShieldCheckIcon,
     DocumentArrowDownIcon,
@@ -28,7 +29,7 @@ export const SecurityAuditCenter: React.FC<SecurityAuditCenterProps> = ({ allowe
     const fetchLogs = async () => {
         setIsLoading(true);
         try {
-            const fetched = await window.electronAPI.getAuditLogs();
+            const fetched = await backend.getAuditLogs();
             setLogs(fetched);
         } catch (e) {
             addToast('Failed to load audit logs', 'error');

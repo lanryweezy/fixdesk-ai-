@@ -9,6 +9,8 @@ import {
   MoonIcon,
 } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
+import { TeamDeployment } from './TeamDeployment';
+import type { FixDeskApiClient, AuthSession, AuthOrganization } from '../services/apiClient';
 
 interface SettingsProps {
   role: 'staff' | 'admin';
@@ -21,6 +23,9 @@ interface SettingsProps {
   aiOpsPolicy?: 'autonomous' | 'manual';
   autoLaunch?: boolean;
   hasGeminiApiKey?: boolean;
+  apiClient?: FixDeskApiClient | null;
+  authSession?: AuthSession | null;
+  onOrganizationUpdated?: (org: AuthOrganization) => void;
   onRefreshData?: () => void;
 }
 
@@ -35,16 +40,33 @@ export const Settings: React.FC<SettingsProps> = ({
   aiOpsPolicy = 'manual',
   autoLaunch = false,
   hasGeminiApiKey = false,
+  apiClient = null,
+  authSession = null,
+  onOrganizationUpdated,
   onRefreshData,
 }) => {
   const [editName, setEditName] = useState(userName);
   const [editApiKey, setEditApiKey] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [enrollUrl, setEnrollUrl] = useState(authSession?.serverUrl || 'http://localhost:4000');
+  const [enrollToken, setEnrollToken] = useState('');
+  const [agentStatus, setAgentStatus] = useState<{
+    enrolled: boolean;
+    deviceId?: string;
+    organizationName?: string;
+    serverUrl?: string;
+  }>({ enrolled: false });
   const { addToast } = useToast();
 
   useEffect(() => {
     setEditName(userName);
   }, [userName]);
+
+  useEffect(() => {
+    if (window.electronAPI?.getAgentStatus) {
+      window.electronAPI.getAgentStatus().then(setAgentStatus).catch(() => {});
+    }
+  }, []);
 
   const handleWorkspaceChange = async (id: string) => {
     await window.electronAPI.updateSettings({ activeWorkspaceId: id });
@@ -54,10 +76,30 @@ export const Settings: React.FC<SettingsProps> = ({
 
   const handleSaveApiKey = async () => {
     if (!editApiKey.trim()) return;
+    if (apiClient && authSession?.user.role === 'org_admin') {
+      const updatedOrg = await apiClient.updateOrg({ geminiApiKey: editApiKey.trim() });
+      onOrganizationUpdated?.(updatedOrg);
+      setEditApiKey('');
+      addToast('Organization Gemini API key updated on server', 'success');
+      return;
+    }
     await window.electronAPI.updateSettings({ geminiApiKey: editApiKey.trim() });
     setEditApiKey('');
     addToast('Gemini API key encrypted and saved locally', 'success');
     if (onRefreshData) onRefreshData();
+  };
+
+  const handleEnrollDesktopAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!window.electronAPI?.enrollAgent || !enrollUrl.trim() || !enrollToken.trim()) return;
+    try {
+      const status = await window.electronAPI.enrollAgent(enrollUrl.trim(), enrollToken.trim());
+      setAgentStatus(status);
+      setEnrollToken('');
+      addToast(`Device enrolled in ${status.organizationName || 'organization'}`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
   };
 
   const handleGenerateMockData = async () => {
@@ -336,6 +378,60 @@ export const Settings: React.FC<SettingsProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      </Card>
+
+      {apiClient && authSession && (
+        <TeamDeployment
+          apiClient={apiClient}
+          organization={authSession.organization}
+          isOrgAdmin={authSession.user.role === 'org_admin'}
+          onOrganizationUpdated={(org) => onOrganizationUpdated?.(org)}
+        />
+      )}
+
+      <Card className="p-0 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
+          <ShieldCheckIcon className="w-5 h-5 text-brand-primary" />
+          <h3 className="font-bold text-slate-800 dark:text-slate-100">
+            Desktop Endpoint Agent Enrollment
+          </h3>
+        </div>
+        <div className="p-6 space-y-4">
+          {agentStatus.enrolled ? (
+            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-xs">
+              <p className="font-bold text-emerald-700 dark:text-emerald-300">
+                This device is enrolled in {agentStatus.organizationName || 'your organization'}
+              </p>
+              <p className="text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
+                Device ID: {agentStatus.deviceId} ({agentStatus.serverUrl})
+              </p>
+            </div>
+          ) : (
+            <form onSubmit={handleEnrollDesktopAgent} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <input
+                type="url"
+                value={enrollUrl}
+                onChange={(e) => setEnrollUrl(e.target.value)}
+                placeholder="Server URL (http://localhost:4000)"
+                className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+              <input
+                type="password"
+                value={enrollToken}
+                onChange={(e) => setEnrollToken(e.target.value)}
+                placeholder="Organization enrollment token (fxenroll_...)"
+                className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="submit"
+                disabled={!enrollToken.trim()}
+                className="px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50"
+              >
+                Enroll This Machine
+              </button>
+            </form>
+          )}
         </div>
       </Card>
 
