@@ -60,6 +60,9 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
                 initiator: true,
                 trickle: false, // For easier manual copy-paste
                 stream: stream,
+                config: {
+                    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+                },
             });
 
             peer.on('signal', async (data) => {

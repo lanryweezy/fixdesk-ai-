@@ -2,7 +2,6 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>FixDesk AI - Modern AI-Powered IT Helpdesk</title>
     <meta name="description" content="Streamline your IT support with FixDesk AI. The next-generation helpdesk platform with integrated diagnostics and AI-driven automation." />
@@ -20,60 +19,11 @@
     <meta property="twitter:title" content="FixDesk AI - Modern AI-Powered IT Helpdesk" />
     <meta property="twitter:description" content="Streamline your IT support with FixDesk AI. The next-generation helpdesk platform with integrated diagnostics and AI-driven automation." />
     <meta property="twitter:image" content="https://fixdesk.ai/og-image.png" />
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
     <script>
       window.global = window;
-      window.electronAPI = {
-          getTickets: () => Promise.resolve([]),
-          getSettings: () => Promise.resolve({ role: 'staff', isDarkMode: false, userName: 'Alex Smith', userAvatar: 'AS', activeWorkspaceId: 'DEFAULT', autoLaunch: true }),
-          updateSettings: () => Promise.resolve({}),
-          onAIOpsNotification: () => {},
-          onNavigate: () => {},
-          categorizeAndPrioritize: () => Promise.resolve({ priority: 'Medium', category: 'General' }),
-          getSystemDiagnostics: () => Promise.resolve({ error: 'Mock' }),
-          createTicket: (t) => Promise.resolve(t),
-          exportSupportBundle: () => Promise.resolve(true),
-      };
-      tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            fontFamily: {
-              sans: ['Inter', 'sans-serif'],
-            },
-            colors: {
-              'brand-primary': '#6366f1',
-              'brand-secondary': '#4f46e5',
-              'brand-accent': '#818cf8',
-              slate: {
-                950: '#020617',
-              }
-            },
-            backgroundImage: {
-              'glass-gradient': 'linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.05))',
-            },
-            boxShadow: {
-              'glass': '0 8px 32px 0 rgba(31, 38, 135, 0.07)',
-            }
-          }
-        }
-      }
     </script>
-  <script type="importmap">
-{
-  "imports": {
-    "react/": "https://esm.sh/react@^19.1.1/",
-    "react": "https://esm.sh/react@^19.1.1",
-    "react-dom/": "https://esm.sh/react-dom@^19.1.1/",
-    "recharts": "https://esm.sh/recharts@^3.1.2",
-    "@google/genai": "https://esm.sh/@google/genai"
-  }
-}
-</script>
-</head>
+  </head>
   <body class="bg-slate-50 text-slate-800 antialiased">
     <div id="root"></div>
     <script type="module" src="/index.tsx"></script>

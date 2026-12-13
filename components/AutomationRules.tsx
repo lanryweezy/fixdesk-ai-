@@ -425,8 +425,21 @@ export const AutomationRules: React.FC = () => {
                                                     newActions[idx].params = { command: e.target.value };
                                                     setActions(newActions);
                                                 }}
-                                                placeholder="Whitelisted command (e.g. uptime)"
+                                                placeholder="Allowlisted command (e.g. ipconfig or uptime)"
                                                 className="w-full px-2 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-mono"
+                                            />
+                                        )}
+                                        {action.type === 'ASSIGN_TICKET' && (
+                                            <input
+                                                type="text"
+                                                value={action.params.assignee || ''}
+                                                onChange={(e) => {
+                                                    const newActions = [...actions];
+                                                    newActions[idx].params = { assignee: e.target.value };
+                                                    setActions(newActions);
+                                                }}
+                                                placeholder="Assignee name (e.g. Senior Support)"
+                                                className="w-full px-2 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
                                             />
                                         )}
                                     </div>

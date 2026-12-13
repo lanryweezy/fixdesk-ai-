@@ -121,7 +121,7 @@ export const KnowledgeBase: React.FC<KnowledgeBaseProps> = ({ role = 'admin', on
                     </div>
                     <div className="flex items-center justify-between mt-4 pt-4 border-t border-slate-100">
                       <span className="text-xs font-medium text-slate-400">
-                        {solution.actions.length} recorded actions
+                        {(solution.actions || []).length} recorded actions
                       </span>
                       <span className="text-xs font-semibold text-brand-primary bg-brand-primary/10 px-2 py-1 rounded">
                         {solution.id}

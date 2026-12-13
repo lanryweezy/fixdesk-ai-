@@ -1,19 +1,25 @@
-
 export enum TicketStatus {
   NEW = 'New',
   IN_PROGRESS = 'In Progress',
   RESOLVED = 'Resolved',
   NEEDS_ATTENTION = 'Needs Attention',
   AI_RESOLVED = 'AI Resolved',
-  SELF_HEALED = 'Self-Healed'
+  SELF_HEALED = 'Self-Healed',
 }
 
 export interface Activity {
-    id: string;
-    timestamp: string;
-    type: 'status_change' | 'assignment' | 'note' | 'resolution';
-    message: string;
-    user: string;
+  id: string;
+  timestamp: string;
+  type: 'status_change' | 'assignment' | 'note' | 'resolution';
+  message: string;
+  user: string;
+}
+
+export interface TicketAttachment {
+  name: string;
+  url: string;
+  mimeType?: string;
+  size?: number;
 }
 
 export interface Ticket {
@@ -21,18 +27,19 @@ export interface Ticket {
   workspaceId?: string;
   title: string;
   description: string;
+  category?: string;
   status: TicketStatus;
   reportedBy: string;
   assignedTo?: string;
   createdAt: string;
   resolution?: string;
   mitigationCommand?: string;
-  videoUrl?: string; // a mock url
+  videoUrl?: string;
   logs?: string[];
   priority: 'Low' | 'Medium' | 'High';
   sentiment?: 'Frustrated' | 'Neutral' | 'Positive';
   activities?: Activity[];
-  attachments?: { name: string; url: string }[];
+  attachments?: TicketAttachment[];
   customFields?: Record<string, any>;
   slaDeadline?: string;
   slaStatus?: 'Met' | 'Breached' | 'Warning';
@@ -70,8 +77,6 @@ export interface BackupConfig {
   lastBackupAt?: string;
   retentionDays: number;
   provider: 'local' | 's3';
-  activities?: Activity[];
-  attachments?: { name: string; url: string }[];
 }
 
 export interface RecordedAction {
@@ -82,11 +87,12 @@ export interface RecordedAction {
 export interface Solution {
   id: string;
   workspaceId?: string;
+  sourceTicketId?: string;
   problemDescription: string;
   solutionDescription: string;
   tags?: string[];
   actions?: RecordedAction[];
-  executableActions?: string[]; // New: whitelisted shell commands
+  executableActions?: string[];
 }
 
 export interface AnalyticsData {
@@ -111,42 +117,118 @@ export interface AnalysisResult {
   resolution: string | null;
   status: TicketStatus;
   priority: 'Low' | 'Medium' | 'High';
+  sentiment?: 'Frustrated' | 'Neutral' | 'Positive';
   suggestedScript?: string[];
 }
 
-export type ConversationResult = {
-  type: 'analysis';
-  data: AnalysisResult;
-} | {
-  type: 'question';
-  question: string;
-} | {
-  type: 'error';
-  message: string;
-};
+export type ConversationResult =
+  | {
+      type: 'analysis';
+      data: AnalysisResult;
+    }
+  | {
+      type: 'question';
+      question: string;
+    }
+  | {
+      type: 'error';
+      message: string;
+    };
 
-// --- AIOps Automation Rules Engine Types ---
+export type AutomationTrigger =
+  | 'TICKET_CREATED'
+  | 'SYSTEM_METRIC_THRESHOLD'
+  | 'USER_SENTIMENT_NEGATIVE'
+  | 'SCHEDULED';
 
-export type AutomationTrigger = 'TICKET_CREATED' | 'SYSTEM_METRIC_THRESHOLD' | 'USER_SENTIMENT_NEGATIVE' | 'SCHEDULED';
-
-export type AutomationAction = 'EXECUTE_SHELL' | 'ASSIGN_TICKET' | 'POST_NOTE' | 'SET_PRIORITY' | 'RESOLVE_TICKET';
+export type AutomationAction =
+  | 'EXECUTE_SHELL'
+  | 'ASSIGN_TICKET'
+  | 'POST_NOTE'
+  | 'SET_PRIORITY'
+  | 'RESOLVE_TICKET';
 
 export interface AutomationRule {
-    id: string;
-    workspaceId: string;
-    name: string;
-    description: string;
-    isEnabled: boolean;
-    trigger: AutomationTrigger;
-    conditions: {
-        field: string;
-        operator: 'equals' | 'contains' | 'greater_than' | 'less_than';
-        value: any;
-    }[];
-    actions: {
-        type: AutomationAction;
-        params: Record<string, any>;
-    }[];
-    executionCount: number;
-    lastExecutedAt?: string;
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  isEnabled: boolean;
+  trigger: AutomationTrigger;
+  conditions: {
+    field: string;
+    operator: 'equals' | 'contains' | 'greater_than' | 'less_than';
+    value: any;
+  }[];
+  actions: {
+    type: AutomationAction;
+    params: Record<string, any>;
+  }[];
+  executionCount: number;
+  lastExecutedAt?: string;
+}
+
+export interface AuditLog {
+  id: string;
+  timestamp: string;
+  user: string;
+  command: string;
+  outcome: 'Success' | 'Failure' | 'Blocked';
+  reason?: string;
+}
+
+export interface AppSettings {
+  role: 'staff' | 'admin';
+  isDarkMode: boolean;
+  userName: string;
+  userAvatar: string;
+  activeWorkspaceId: string;
+  aiOpsPolicy: 'autonomous' | 'manual';
+  autoLaunch: boolean;
+  hasGeminiApiKey?: boolean;
+  platform?: string;
+  allowedCommands?: string[];
+}
+
+export interface UpdateSettingsPayload {
+  role?: 'staff' | 'admin';
+  isDarkMode?: boolean;
+  userName?: string;
+  userAvatar?: string;
+  activeWorkspaceId?: string;
+  aiOpsPolicy?: 'autonomous' | 'manual';
+  autoLaunch?: boolean;
+  geminiApiKey?: string;
+}
+
+export interface SystemDiagnostics {
+  platform?: string;
+  distro?: string;
+  release?: string;
+  arch?: string;
+  totalMemory?: string;
+  freeMemory?: string;
+  cpuModel?: string;
+  uptime?: string;
+  timestamp?: string;
+  error?: string;
+}
+
+export interface SystemMetrics {
+  cpuUsage: number;
+  memUsage: number;
+  diskUsage: number;
+}
+
+export interface SearchFilterCriteria {
+  status: TicketStatus | null;
+  priority: 'Low' | 'Medium' | 'High' | null;
+  category: string | null;
+  timeRange: '24h' | '7d' | '30d' | null;
+  keyword: string | null;
+}
+
+export interface SupportBundleAnalysis {
+  analysis: string;
+  fileName: string;
 }

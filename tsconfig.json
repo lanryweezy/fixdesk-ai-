@@ -26,5 +26,14 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "electron", "vite.config.ts", "types.ts", "*.tsx", "*.ts", "components"]
+  "include": [
+    "src",
+    "electron",
+    "services",
+    "components",
+    "vite.config.ts",
+    "types.ts",
+    "*.tsx",
+    "*.ts"
+  ]
 }

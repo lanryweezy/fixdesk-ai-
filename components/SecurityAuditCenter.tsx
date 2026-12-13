@@ -10,7 +10,11 @@ import {
     FunnelIcon
 } from './icons/Icons';
 
-export const SecurityAuditCenter: React.FC = () => {
+interface SecurityAuditCenterProps {
+    allowedCommands?: string[];
+}
+
+export const SecurityAuditCenter: React.FC<SecurityAuditCenterProps> = ({ allowedCommands = [] }) => {
     const { addToast } = useToast();
     const [logs, setLogs] = useState<any[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -45,7 +49,7 @@ export const SecurityAuditCenter: React.FC = () => {
     const handleExport = async (format: 'json' | 'csv') => {
         try {
             const success = await window.electronAPI.exportAuditReport(format);
-            if (success) addToast(`SOC2 Audit Report (${format.toUpperCase()}) exported successfully`, 'success');
+            if (success) addToast(`Audit Log (${format.toUpperCase()}) exported successfully`, 'success');
         } catch (e) {
             addToast('Export failed', 'error');
         }
@@ -56,8 +60,8 @@ export const SecurityAuditCenter: React.FC = () => {
             <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
                     <h1 className="text-3xl font-black text-slate-800 dark:text-white tracking-tight flex items-center gap-3">
-                        Security & Audit Center
-                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-[10px] font-black uppercase rounded-lg">SOC2 Compliant</span>
+                        Security &amp; Audit Center
+                        <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 text-[10px] font-black uppercase rounded-lg">Local Audit Log</span>
                     </h1>
                     <p className="text-slate-500 dark:text-slate-400 font-medium">Monitor all system-level activities and security enforcement logs.</p>
                 </div>
@@ -89,8 +93,8 @@ export const SecurityAuditCenter: React.FC = () => {
                     <p className="text-3xl font-black text-slate-800 dark:text-white">{logs.filter(l => l.outcome === 'Blocked').length}</p>
                 </Card>
                 <Card className="bg-indigo-50 dark:bg-indigo-500/5 border-indigo-100 dark:border-indigo-500/20">
-                    <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mb-1">Active Whitelist</p>
-                    <p className="text-3xl font-black text-slate-800 dark:text-white">15 Commands</p>
+                    <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mb-1">Active Allowlist</p>
+                    <p className="text-3xl font-black text-slate-800 dark:text-white">{allowedCommands.length} Commands</p>
                 </Card>
             </div>
 
@@ -202,17 +206,17 @@ export const SecurityAuditCenter: React.FC = () => {
                     <div className="space-y-2">
                         <h3 className="text-xl font-bold flex items-center gap-2">
                             <ShieldCheckIcon className="w-6 h-6 text-emerald-400" />
-                            Immutable Compliance Guard
+                            Command Execution Guard
                         </h3>
                         <p className="text-sm text-slate-400 max-w-xl">
-                            All command logs are cryptographically hashed and stored in your workspace's secure volume.
-                            This center provides a real-time view of SOC2 compliance and security enforcement.
+                            Diagnostic commands run without shell interpolation against an OS-specific allowlist,
+                            with basic PII redaction applied to logged output and stored locally via OS safeStorage.
                         </p>
                     </div>
                     <div className="flex items-center gap-4 text-xs font-black uppercase tracking-widest">
                         <div className="flex items-center gap-2">
-                            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-                            Log Rotation: 365 Days
+                            <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
+                            Retention: Last 1,000 Entries
                         </div>
                         <div className="flex items-center gap-2">
                             <div className="w-2 h-2 rounded-full bg-indigo-500"></div>

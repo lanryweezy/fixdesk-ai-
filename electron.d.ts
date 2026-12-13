@@ -1,40 +1,88 @@
-import { Ticket } from './types';
+import type {
+  Ticket,
+  TicketStatus,
+  Solution,
+  RemoteSession,
+  AutomationRule,
+  AuditLog,
+  AppSettings,
+  UpdateSettingsPayload,
+  SystemDiagnostics,
+  SystemMetrics,
+  ConversationResult,
+  SearchFilterCriteria,
+  SupportBundleAnalysis,
+} from './types';
+
+export interface DesktopCapturerSourceLike {
+  id: string;
+  name: string;
+}
 
 export interface ElectronApi {
-    getScreenSources: (opts: { types: Array<'screen' | 'window'> }) => Promise<Electron.DesktopCapturerSource[]>;
-    send: (channel: string, data: any) => void;
-    getTickets: () => Promise<Ticket[]>;
-    createTicket: (ticket: Ticket) => Promise<Ticket>;
-      updateTicketStatus: (id: string, status: TicketStatus) => Promise<Ticket>;
-      updateTicket: (ticket: Ticket) => Promise<Ticket>;
-    getTicketById: (id: string) => Promise<Ticket | undefined>;
-    executeCommand: (commands: string[]) => Promise<{ stdout: string; stderr: string }>;
-    getSolutions: () => Promise<Solution[]>;
-    createSolution: (solution: Omit<Solution, 'id'>) => Promise<Solution>;
-    findSolutions: (problemDescription: string) => Promise<Solution[]>;
-    upsertRemoteSession: (session: RemoteSession) => Promise<RemoteSession>;
-    getRemoteSession: (ticketId: string) => Promise<RemoteSession | undefined>;
-    deleteRemoteSession: (ticketId: string) => Promise<void>;
-    getSettings: () => Promise<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string, aiOpsPolicy: string, autoLaunch: boolean, geminiApiKey?: string }>;
-    updateSettings: (settings: Partial<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string, aiOpsPolicy: string, autoLaunch: boolean, geminiApiKey?: string }>) => Promise<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string, aiOpsPolicy: string, autoLaunch: boolean, geminiApiKey?: string }>;
-    generateMockData: () => Promise<boolean>;
-    exportSupportBundle: () => Promise<boolean>;
-    getSettings: () => Promise<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string }>;
-    updateSettings: (settings: Partial<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string }>) => Promise<{ role: 'staff' | 'admin', isDarkMode: boolean, userName: string, userAvatar: string, activeWorkspaceId: string }>;
-    generateMockData: () => Promise<boolean>;
-    getSystemDiagnostics: () => Promise<any>;
-    categorizeAndPrioritize: (title: string, description: string) => Promise<{ priority: 'Low' | 'Medium' | 'High', category: string }>;
-    askAboutTicket: (ticket: Ticket, question: string) => Promise<string>;
-    draftAiResponse: (ticket: Ticket) => Promise<string>;
-    summarizeTicket: (ticket: Ticket) => Promise<string>;
-    generateKbArticle: (ticket: Ticket) => Promise<string>;
-    getSystemHealth: (tickets: Ticket[]) => Promise<{ status: string, summary: string, risks: string[] }>;
-    startConversation: (videoBase64: string, prompt: string) => Promise<any>;
-    onAIOpsNotification: (callback: (data: { title: string, message: string }) => void) => void;
+  getScreenSources: (opts: { types: Array<'screen' | 'window'> }) => Promise<DesktopCapturerSourceLike[]>;
+  send: (channel: string, data: any) => void;
+
+  // Tickets & Knowledge Base
+  getTickets: () => Promise<Ticket[]>;
+  createTicket: (ticket: Ticket) => Promise<Ticket>;
+  updateTicketStatus: (id: string, status: TicketStatus) => Promise<Ticket>;
+  updateTicket: (ticket: Ticket) => Promise<Ticket>;
+  getTicketById: (id: string) => Promise<Ticket | undefined>;
+  getSolutions: () => Promise<Solution[]>;
+  createSolution: (solution: Omit<Solution, 'id'>) => Promise<Solution>;
+  findSolutions: (problemDescription: string) => Promise<Solution[]>;
+
+  // Remote Sessions
+  upsertRemoteSession: (session: RemoteSession) => Promise<RemoteSession>;
+  getRemoteSession: (ticketId: string) => Promise<RemoteSession | undefined>;
+  deleteRemoteSession: (ticketId: string) => Promise<void>;
+
+  // Settings, Automation & Audit
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (settings: UpdateSettingsPayload) => Promise<AppSettings>;
+  generateMockData: () => Promise<boolean>;
+  exportSupportBundle: () => Promise<boolean>;
+  exportAuditReport: (format?: 'json' | 'csv') => Promise<boolean>;
+  getAuditLogs: () => Promise<AuditLog[]>;
+  getAutomationRules: () => Promise<AutomationRule[]>;
+  createAutomationRule: (rule: Omit<AutomationRule, 'id' | 'executionCount'>) => Promise<AutomationRule>;
+  updateAutomationRule: (rule: AutomationRule) => Promise<AutomationRule>;
+  deleteAutomationRule: (id: string) => Promise<boolean>;
+
+  // System & Commands
+  executeCommand: (commands: string[]) => Promise<{ stdout: string; stderr: string }>;
+  getSystemDiagnostics: () => Promise<SystemDiagnostics>;
+  getSystemMetrics: () => Promise<SystemMetrics>;
+
+  // AI Operations
+  aiChat: (message: string, history: any[], screenshot?: string) => Promise<string>;
+  categorizeAndPrioritize: (
+    title: string,
+    description: string
+  ) => Promise<{ priority: 'Low' | 'Medium' | 'High'; category: string; sentiment?: 'Frustrated' | 'Neutral' | 'Positive' }>;
+  askAboutTicket: (ticket: Ticket, question: string) => Promise<string>;
+  draftAiResponse: (ticket: Ticket) => Promise<string>;
+  summarizeTicket: (ticket: Ticket) => Promise<string>;
+  generateKbArticle: (ticket: Ticket) => Promise<string>;
+  getSystemHealth: (tickets: Ticket[]) => Promise<{ status: string; summary: string; risks: string[] }>;
+  rootCauseAnalysis: (ticket: Ticket) => Promise<string>;
+  parseSearchQuery: (query: string) => Promise<SearchFilterCriteria>;
+  semanticSearchKb: (query: string, solutions: Solution[]) => Promise<Solution[]>;
+  analyzeSupportBundle: () => Promise<SupportBundleAnalysis | null>;
+  startConversation: (
+    videoBase64: string,
+    prompt: string,
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>
+  ) => Promise<ConversationResult>;
+
+  // Event Listeners (return unsubscribe function)
+  onAIOpsNotification: (callback: (data: { title: string; message: string }) => void) => () => void;
+  onNavigate: (callback: (page: string) => void) => () => void;
 }
 
 declare global {
-    interface Window {
-        electronAPI: ElectronApi;
-    }
+  interface Window {
+    electronAPI: ElectronApi;
+  }
 }

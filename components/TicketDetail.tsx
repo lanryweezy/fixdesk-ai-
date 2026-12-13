@@ -11,6 +11,7 @@ interface TicketDetailProps {
   onUpdate?: (ticket: Ticket) => void;
   onRequestRemote?: (ticketId: string) => void;
   role?: 'staff' | 'admin';
+  userName?: string;
 }
 
 const StatusBadge: React.FC<{ status: TicketStatus }> = ({ status }) => {
@@ -29,13 +30,18 @@ const StatusBadge: React.FC<{ status: TicketStatus }> = ({ status }) => {
   </span>;
 };
 
-export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicket, onBack, onUpdate, onRequestRemote, role = 'admin' }) => {
+export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicket, onBack, onUpdate, onRequestRemote, role = 'admin', userName = 'Alex Smith' }) => {
   const { addToast } = useToast();
   const [ticket, setTicket] = useState<Ticket>(initialTicket);
   const [isRequesting, setIsRequesting] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isResolutionModalOpen, setIsResolutionModalOpen] = useState(false);
-  const [resolutionText, setResolutionText] = useState(ticket.resolution || '');
+  const [resolutionText, setResolutionText] = useState(initialTicket.resolution || '');
+
+  useEffect(() => {
+    setTicket(initialTicket);
+    setResolutionText(initialTicket.resolution || '');
+  }, [initialTicket]);
   const [internalNote, setInternalNote] = useState('');
   const [recommendedSolutions, setRecommendedSolutions] = useState<Solution[]>([]);
   const [isLoadingSolutions, setIsLoadingSolutions] = useState(false);
@@ -82,7 +88,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             timestamp: new Date().toISOString(),
             type: 'status_change',
             message: `Changed status from ${ticket.status} to ${newStatus}`,
-            user: 'Alex Smith'
+            user: userName
         };
         const updatedTicketData = {
             ...ticket,
@@ -108,7 +114,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             timestamp: new Date().toISOString(),
             type: 'resolution',
             message: `Resolved issue: ${resolutionText}`,
-            user: 'Alex Smith'
+            user: userName
         };
         const updatedTicket = {
             ...ticket,
@@ -135,12 +141,12 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             id: Math.random().toString(36).substr(2, 9),
             timestamp: new Date().toISOString(),
             type: 'assignment',
-            message: `Assigned ticket to Alex Smith`,
-            user: 'Alex Smith'
+            message: `Assigned ticket to ${userName}`,
+            user: userName
         };
         const updatedTicket = {
             ...ticket,
-            assignedTo: 'Alex Smith', // Mocked user
+            assignedTo: userName,
             activities: [...(ticket.activities || []), activity]
         };
         const savedTicket = await window.electronAPI.updateTicket(updatedTicket);
@@ -172,7 +178,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             timestamp: new Date().toISOString(),
             type: 'note',
             message: `Converted this resolved ticket into a Knowledge Base solution.`,
-            user: 'Alex Smith'
+            user: userName
         };
         const updatedTicket = await window.electronAPI.updateTicket({
             ...ticket,
@@ -206,7 +212,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             timestamp: new Date().toISOString(),
             type: 'resolution',
             message: `Manually approved and executed AIOps mitigation: ${ticket.mitigationCommand}. Output: ${stdout || stderr}`,
-            user: 'Alex Smith'
+            user: userName
         };
         const updatedTicket = await window.electronAPI.updateTicket({
             ...ticket,
@@ -281,7 +287,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             timestamp: new Date().toISOString(),
             type: 'note',
             message: `Internal Note: ${internalNote}`,
-            user: 'Alex Smith'
+            user: userName
         };
         const updatedTicket = await window.electronAPI.updateTicket({
             ...ticket,
@@ -299,7 +305,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
   };
 
   const {
-    id, title, description, status, reportedBy, assignedTo, createdAt, resolution, logs, videoUrl, priority, category
+    id, title, description, status, reportedBy, assignedTo, resolution, logs, videoUrl, priority
   } = ticket;
 
   return (
@@ -391,12 +397,10 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({ ticket: initialTicke
             </div>
           </div>
 
-          {videoUrl && (
+          {videoUrl && (videoUrl.startsWith('blob:') || videoUrl.startsWith('data:video/')) && (
              <div>
-                <h3 className="text-lg font-semibold text-slate-700 mb-2">Video Evidence</h3>
-                <div className="aspect-video bg-slate-200 rounded-lg flex items-center justify-center">
-                    <p className="text-slate-500">(Mock video player for {videoUrl})</p>
-                </div>
+                <h3 className="text-lg font-semibold text-slate-700 dark:text-slate-200 mb-2">Screen Recording</h3>
+                <video controls src={videoUrl} className="w-full aspect-video bg-black rounded-lg" />
              </div>
           )}
 
