@@ -32,14 +32,17 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux X11/Wayland build libs
+      - name: Install Linux X11/Wayland/TLS build libs
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev libssl-dev pkg-config
       - run: npm ci
       - name: Test Rust enigo input sidecar
         working-directory: sidecars/fixdesk-input
         run: cargo test
-      - name: Build Rust enigo input sidecar
-        run: npm run build:sidecar
+      - name: Test Rust headless fleet agent
+        working-directory: sidecars/fixdesk-agent
+        run: cargo test
+      - name: Build Rust sidecar and headless agent
+        run: npm run build:sidecar && npm run build:agent
       - name: Build Electron and Web bundles
         run: npm run build

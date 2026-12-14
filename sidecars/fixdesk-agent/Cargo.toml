@@ -1,0 +1,20 @@
+[package]
+name = "fixdesk-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight native Rust endpoint daemon for FixDesk AI (heartbeats, hardware inventory, allowlisted remote playbooks)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sysinfo = "0.33"
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+schannel = "=0.1.27"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

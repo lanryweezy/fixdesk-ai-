@@ -1,15 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Silent Jamf / Kandji MDM deployment script for FixDesk AI macOS Endpoint Agent
-# Usage: sudo ./install-macos.sh "https://support.company.com" "fxenroll_..."
+# Silent Jamf / Kandji MDM deployment script for FixDesk AI macOS Native Rust Agent + Desktop App
+# Usage: sudo ./install-macos.sh "https://support.company.com" "fxenroll_..." [./fixdesk-agent]
 
-SERVER_URL="${1:?Usage: install-macos.sh <SERVER_URL> <ENROLLMENT_TOKEN>}"
-ENROLLMENT_TOKEN="${2:?Usage: install-macos.sh <SERVER_URL> <ENROLLMENT_TOKEN>}"
+SERVER_URL="${1:?Usage: install-macos.sh <SERVER_URL> <ENROLLMENT_TOKEN> [AGENT_BIN_PATH]}"
+ENROLLMENT_TOKEN="${2:?Usage: install-macos.sh <SERVER_URL> <ENROLLMENT_TOKEN> [AGENT_BIN_PATH]}"
+AGENT_BIN_SRC="${3:-}"
 
-PLIST_PATH="/Library/LaunchAgents/com.fixdesk.ai.agent.plist"
+if [ -n "$AGENT_BIN_SRC" ] && [ -f "$AGENT_BIN_SRC" ]; then
+  install -m 0755 "$AGENT_BIN_SRC" /usr/local/bin/fixdesk-agent
+  /usr/local/bin/fixdesk-agent enroll --server "$SERVER_URL" --token "$ENROLLMENT_TOKEN"
 
-cat <<EOF > "$PLIST_PATH"
+  DAEMON_PLIST="/Library/LaunchDaemons/com.fixdesk.ai.daemon.plist"
+  cat <<EOF > "$DAEMON_PLIST"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fixdesk.ai.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/fixdesk-agent</string>
+    <string>run</string>
+    <string>--interval</string>
+    <string>30</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+</dict>
+</plist>
+EOF
+  chmod 644 "$DAEMON_PLIST"
+  launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null || launchctl load -w "$DAEMON_PLIST"
+  echo "[FixDesk MDM] Installed and started native Rust LaunchDaemon at ${DAEMON_PLIST}"
+fi
+
+AGENT_PLIST="/Library/LaunchAgents/com.fixdesk.ai.agent.plist"
+cat <<EOF > "$AGENT_PLIST"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -35,5 +66,5 @@ cat <<EOF > "$PLIST_PATH"
 </plist>
 EOF
 
-chmod 644 "$PLIST_PATH"
-echo "[FixDesk MDM] Installed LaunchAgent configuration at ${PLIST_PATH}"
+chmod 644 "$AGENT_PLIST"
+echo "[FixDesk MDM] Installed LaunchAgent configuration at ${AGENT_PLIST}"

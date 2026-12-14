@@ -9,6 +9,7 @@
     "dev": "vite",
     "build:electron": "node scripts/build-electron.mjs",
     "build:sidecar": "node scripts/build-sidecar.mjs",
+    "build:agent": "node scripts/build-agent.mjs",
     "build:server": "node scripts/build-server.mjs",
     "server": "npm run build:server && node dist-server/index.cjs",
     "electron:dev": "node scripts/dev-electron.mjs",
