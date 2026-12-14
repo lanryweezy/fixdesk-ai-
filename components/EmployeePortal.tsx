@@ -1,10 +1,8 @@
-import React, { useState, useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Ticket, TicketStatus } from '../types';
 import { Card } from './common/Card';
 import { backend, getActiveApiClient } from '../services/backend';
 import { useToast } from '../services/ToastContext';
-import { SpinnerIcon } from './icons/Icons';
 
 interface EmployeePortalProps {
   userName: string;
@@ -17,32 +15,7 @@ interface EmployeePortalProps {
   onRefreshTickets?: () => void;
 }
 
-const QUICK_TOPICS = [
-  {
-    label: 'VPN / Wi-Fi',
-    prompt: 'My corporate VPN disconnects or Wi-Fi has no internet',
-  },
-  {
-    label: 'Outlook / Email',
-    prompt: 'Outlook desktop is stuck updating inbox and not syncing emails',
-  },
-  {
-    label: 'MFA / Login',
-    prompt: 'Microsoft 365 MFA authenticator keeps looping when I sign in',
-  },
-  {
-    label: 'Slow Laptop',
-    prompt: 'My laptop is very slow and freezing with loud fans',
-  },
-  {
-    label: 'Mic / Camera',
-    prompt: 'My microphone or camera is not working in Microsoft Teams or Zoom',
-  },
-  {
-    label: 'USB-C Monitor',
-    prompt: 'External monitor is black and not detected via USB-C dock',
-  },
-];
+const QUICK_CATEGORIES = ['VPN / Network', 'Email / Outlook', 'Account / MFA', 'Software', 'Hardware', 'Other'];
 
 export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   userName,
@@ -55,229 +28,223 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   onRefreshTickets,
 }) => {
   const { addToast } = useToast();
-  const [question, setQuestion] = useState('');
-  const [aiReply, setAiReply] = useState<string | null>(null);
-  const [isAsking, setIsAsking] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('VPN / Network');
+  const [priority, setPriority] = useState<'Low' | 'Medium' | 'High'>('Medium');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [orgChannels, setOrgChannels] = useState<{
+    botDisplayName: string;
+    botHandle: string;
+    slack: boolean;
+    teams: boolean;
+    skype: boolean;
+    clickup: boolean;
+  }>({
+    botDisplayName: 'FixDesk AI',
+    botHandle: '@fixdesk',
+    slack: true,
+    teams: true,
+    skype: true,
+    clickup: false,
+  });
+
+  useEffect(() => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    client
+      .getOrgChannels()
+      .then((ch) => setOrgChannels(ch))
+      .catch(() => {});
+  }, []);
 
   const myTickets = useMemo(() => {
     const client = getActiveApiClient();
-    const list = client ? tickets : tickets.filter((t) => t.reportedBy === userName);
-    return list.slice(0, 6);
+    return client ? tickets : tickets.filter((t) => t.reportedBy === userName);
   }, [tickets, userName]);
 
-  const askFixDesk = async (text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    setQuestion(clean);
-    setIsAsking(true);
-    setAiReply(null);
-    try {
-      const reply = await backend.aiChat(clean, []);
-      setAiReply(reply);
-    } catch (err) {
-      addToast(`AI assistant error: ${(err as Error).message}`, 'error');
-    } finally {
-      setIsAsking(false);
-    }
-  };
+  const activeChannelNames = useMemo(() => {
+    const list: string[] = [];
+    if (orgChannels.teams) list.push('Microsoft Teams');
+    if (orgChannels.slack) list.push('Slack');
+    if (orgChannels.skype) list.push('Skype');
+    if (orgChannels.clickup) list.push('ClickUp');
+    return list;
+  }, [orgChannels]);
 
-  const handleQuickEscalateFromChat = async () => {
-    if (!question.trim()) return;
+  const handleSubmitTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !description.trim() || isSubmitting) return;
+    setIsSubmitting(true);
     try {
       const created = await backend.createTicket({
         id: `TICK-${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
-        title: question.slice(0, 80),
-        description: `${question}\n\nUser requested human IT escalation after reviewing initial AI guidance.`,
-        status: TicketStatus.NEEDS_ATTENTION,
-        priority: 'Medium',
+        title: title.trim(),
+        description: description.trim(),
+        category,
+        priority,
+        status: TicketStatus.NEW,
         reportedBy: userName,
         createdAt: new Date().toISOString(),
       });
-      addToast('Request sent to your IT support team', 'success');
+      setTitle('');
+      setDescription('');
+      setPriority('Medium');
+      addToast(`Ticket ${created.id} logged`, 'success');
       onRefreshTickets?.();
       onSelectTicket(created);
     } catch (err) {
-      addToast((err as Error).message, 'error');
+      addToast(`Could not submit ticket: ${(err as Error).message}`, 'error');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-10">
-      {/* Calm Self-Service Hero */}
-      <Card className="p-6 sm:p-8 space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
         <div>
           <span className="text-[11px] font-mono uppercase tracking-wider text-[#71717A]">
-            {organizationName || 'IT Self-Service Portal'}
+            {organizationName || 'IT Support Portal'}
           </span>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5] mt-1">
-            Hi {userName.split(' ')[0]}, what can we fix for you?
+          <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5] mt-0.5">
+            Log an IT Ticket
           </h1>
-          <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-1">
-            Ask FixDesk AI for an instant fix, or submit a request to reach a human IT engineer.
+          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
+            Submit an issue below and track its status. FixDesk AI resolves common issues automatically or routes straight to an IT engineer.
           </p>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void askFixDesk(question);
-          }}
-          className="flex flex-col sm:flex-row gap-2"
-        >
-          <input
-            type="text"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Describe your issue (e.g. VPN keeps dropping, Outlook not syncing, printer offline)..."
-            className="flex-1 px-3.5 py-2.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-[#111113] dark:focus:border-white"
-          />
+        <div className="flex items-center gap-2 shrink-0">
           <button
-            type="submit"
-            disabled={!question.trim() || isAsking}
-            className="px-4 py-2.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40 inline-flex items-center justify-center gap-2 shrink-0"
+            type="button"
+            onClick={onReportIssue}
+            className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
           >
-            {isAsking && <SpinnerIcon className="w-3.5 h-3.5" />}
-            {isAsking ? 'Checking fix...' : 'Get instant fix'}
+            Record screen
           </button>
-        </form>
-
-        {/* Quick Topic Buttons */}
-        <div className="flex flex-wrap gap-1.5">
-          {QUICK_TOPICS.map((topic) => (
-            <button
-              key={topic.label}
-              type="button"
-              onClick={() => void askFixDesk(topic.prompt)}
-              className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] hover:border-[#111113] dark:hover:border-white transition-colors"
-            >
-              {topic.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={onStartScreenShare}
+            className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
+          >
+            Share screen
+          </button>
         </div>
+      </div>
 
-        {/* Instant AI Resolution Box */}
-        {aiReply && (
-          <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                FixDesk AI Guidance
-              </span>
-              <button
-                type="button"
-                onClick={() => setAiReply(null)}
-                className="text-[11px] text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+      {/* Simple Ticket Submission Form */}
+      <Card className="p-6">
+        <form onSubmit={handleSubmitTicket} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                Issue Summary
+              </label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Corporate VPN keeps disconnecting every 10 minutes"
+                className="w-full px-3 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-[#111113] dark:focus:border-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                Category
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none"
               >
-                Dismiss
-              </button>
-            </div>
-            <div className="prose prose-xs dark:prose-invert max-w-none text-[#111113] dark:text-[#E4E4E7]">
-              <ReactMarkdown>{aiReply}</ReactMarkdown>
-            </div>
-            <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[#71717A]">Still stuck after trying this?</span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiReply(null);
-                    setQuestion('');
-                    addToast('Glad that resolved it!', 'success');
-                  }}
-                  className="px-3 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-[11px] font-medium"
-                >
-                  This solved it
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleQuickEscalateFromChat()}
-                  className="px-3 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5]"
-                >
-                  Open ticket for human IT
-                </button>
-              </div>
+                {QUICK_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
-        )}
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+              Details
+            </label>
+            <textarea
+              required
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Describe what happened, any error message, and when it started..."
+              className="w-full px-3 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-[#111113] dark:focus:border-white resize-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[#71717A]">Urgency:</span>
+              {(['Low', 'Medium', 'High'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPriority(p)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors ${
+                    priority === p
+                      ? 'bg-[#111113] dark:bg-white text-white dark:text-[#09090B] border-[#111113] dark:border-white'
+                      : 'bg-white dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border-[#E6E5E0] dark:border-[#26262B]'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              disabled={!title.trim() || !description.trim() || isSubmitting}
+              className="px-4 py-2 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
+            >
+              {isSubmitting ? 'Submitting...' : 'Submit Ticket'}
+            </button>
+          </div>
+        </form>
       </Card>
 
-      {/* Direct Action Shortcuts */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <button
-          type="button"
-          onClick={onReportIssue}
-          className="p-4 text-left rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] hover:border-[#111113] dark:hover:border-white transition-colors"
-        >
-          <div className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
-            Submit Ticket &amp; Record Screen
-          </div>
-          <p className="text-[11px] text-[#71717A] mt-1">
-            Attach files or record your screen so IT sees the exact error.
+      {/* Quiet Note: Chat happens in Teams / Slack / Skype */}
+      {activeChannelNames.length > 0 && (
+        <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
+            Prefer to chat? Just message{' '}
+            <strong className="text-[#111113] dark:text-white">{orgChannels.botDisplayName}</strong>{' '}
+            directly in {activeChannelNames.join(', ')}—your IT team already added it to your workspace.
           </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={onStartScreenShare}
-          className="p-4 text-left rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] hover:border-[#111113] dark:hover:border-white transition-colors"
-        >
-          <div className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
-            Start Live Screen Share
-          </div>
-          <p className="text-[11px] text-[#71717A] mt-1">
-            Consent-gated remote session with Ctrl+Shift+Esc kill switch.
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenKnowledgeBase}
-          className="p-4 text-left rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] hover:border-[#111113] dark:hover:border-white transition-colors"
-        >
-          <div className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
-            Browse How-To Guides
-          </div>
-          <p className="text-[11px] text-[#71717A] mt-1">
-            Search verified step-by-step solutions from your IT team.
-          </p>
-        </button>
-      </div>
-
-      {/* Connected Work Channels (Slack / Teams / Skype / ClickUp) */}
-      <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-            Get Help Where You Already Work
-          </div>
-          <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-            Message the FixDesk bot directly in Slack, Microsoft Teams, Skype, or ClickUp—updates sync automatically with your requests below.
-          </p>
+          <button
+            type="button"
+            onClick={onOpenKnowledgeBase}
+            className="text-xs font-medium text-[#111113] dark:text-white hover:underline shrink-0 self-start sm:self-auto"
+          >
+            Browse guides &rarr;
+          </button>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {['Slack', 'Microsoft Teams', 'Skype', 'ClickUp'].map((ch) => (
-            <span
-              key={ch}
-              className="px-2 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] font-mono text-[#3F3F46] dark:text-[#D4D4D8]"
-            >
-              {ch}
-            </span>
-          ))}
-        </div>
-      </div>
+      )}
 
-      {/* My Recent Requests */}
+      {/* My Tickets */}
       <Card className="p-0 overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
-            My Recent Requests
-          </h2>
+          <h2 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">My Tickets</h2>
           <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
-            {myTickets.length} shown
+            {myTickets.length} total
           </span>
         </div>
 
         {myTickets.length > 0 ? (
           <div className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
-            {myTickets.map((t) => (
+            {myTickets.slice(0, 10).map((t) => (
               <div
                 key={t.id}
                 onClick={() => onSelectTicket(t)}
@@ -302,7 +269,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </div>
         ) : (
           <div className="px-5 py-10 text-center text-xs text-[#71717A]">
-            No open IT requests yet. Ask FixDesk AI above or submit a new ticket anytime.
+            You have no logged tickets yet. Submit one above whenever you need IT help.
           </div>
         )}
       </Card>

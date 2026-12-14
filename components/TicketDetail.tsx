@@ -681,7 +681,8 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
             )}
           </Card>
 
-          {/* Ticket AI Thread */}
+          {/* Ticket AI Thread (IT Engineers & Admins only — employees chat via Teams/Slack/Skype) */}
+          {role === 'admin' && (
           <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -692,16 +693,14 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
                   Ask about root cause, logs, or draft a reply.
                 </p>
               </div>
-              {role === 'admin' && (
-                <button
-                  onClick={handleSuggestResponse}
-                  disabled={isDrafting || isTyping}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21] transition-colors disabled:opacity-50"
-                >
-                  <SparklesIcon className="w-3.5 h-3.5 text-[#71717A]" />
-                  {isDrafting ? 'Drafting...' : 'Draft reply'}
-                </button>
-              )}
+              <button
+                onClick={handleSuggestResponse}
+                disabled={isDrafting || isTyping}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21] transition-colors disabled:opacity-50"
+              >
+                <SparklesIcon className="w-3.5 h-3.5 text-[#71717A]" />
+                {isDrafting ? 'Drafting...' : 'Draft reply'}
+              </button>
             </div>
 
             <div
@@ -761,6 +760,7 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
               </button>
             </form>
           </Card>
+          )}
         </div>
 
         {/* Right Inspector Sidebar */}

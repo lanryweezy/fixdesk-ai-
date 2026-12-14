@@ -8,7 +8,7 @@ import {
 } from './autonomousResolver';
 
 export interface ChatBotTurnInput {
-  channel: 'skype' | 'teams' | 'slack';
+  channel: 'skype' | 'teams' | 'slack' | 'clickup';
   externalConversationId: string;
   senderName: string;
   senderEmail?: string;
@@ -121,7 +121,7 @@ export async function handleChatBotMessage(
     );
   } else {
     db.prepare(
-      `UPDATE tickets SET status = 'AI Resolved', resolution = ?, updated_at = ? WHERE id = ?`
+      "UPDATE tickets SET status = 'AI Resolved', resolution = ?, ai_verification_status = 'pending', updated_at = ? WHERE id = ?"
     ).run(outcome.responseMessage, now, ticketId);
 
     db.prepare(
@@ -130,11 +130,12 @@ export async function handleChatBotMessage(
     ).run(generateId('ACT'), ticketId, orgId, outcome.responseMessage, now);
   }
 
+  const firstName = (input.senderName || 'there').trim().split(/\s+/)[0];
   const replyText = outcome.escalatedToHuman
-    ? `[Ticket ${ticketId}] ${outcome.responseMessage}${
-        assignedTechName ? `\nAssigned engineer: ${assignedTechName}` : ''
+    ? `[Ticket ${ticketId}] Hi ${firstName}, ${outcome.responseMessage}${
+        assignedTechName ? `\nAssigned IT engineer: ${assignedTechName} (they have your full chat context and can jump in directly).` : ''
       }`
-    : `[Ticket ${ticketId} - AI Resolved] ${outcome.responseMessage}`;
+    : `[Ticket ${ticketId} - AI Resolved] Hi ${firstName}, here is how to fix this:\n\n${outcome.responseMessage}`;
 
   onNotify?.(existing ? 'ticket:updated' : 'ticket:created', ticketId, outcome.escalatedToHuman);
 

@@ -170,6 +170,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     'ALTER TABLE organizations ADD COLUMN ai_model TEXT;',
     'ALTER TABLE organizations ADD COLUMN ai_base_url TEXT;',
     'ALTER TABLE organizations ADD COLUMN ai_api_key_enc TEXT;',
+    'ALTER TABLE organizations ADD COLUMN chat_channels_json TEXT;',
     'ALTER TABLE tickets ADD COLUMN ai_verification_status TEXT;',
     'ALTER TABLE tickets ADD COLUMN ai_verification_note TEXT;',
   ]) {
@@ -214,6 +215,27 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       reason || null,
       new Date().toISOString()
     );
+  };
+
+  const getOrgChannels = (orgId: string) => {
+    const row = db
+      .prepare('SELECT name, chat_channels_json FROM organizations WHERE id = ?')
+      .get(orgId) as { name?: string; chat_channels_json?: string | null } | undefined;
+    const defaults = {
+      botDisplayName: 'FixDesk AI',
+      botHandle: '@fixdesk',
+      slack: true,
+      teams: true,
+      skype: true,
+      clickup: false,
+      organizationName: row?.name || 'Organization',
+    };
+    if (!row?.chat_channels_json) return defaults;
+    try {
+      return { ...defaults, ...JSON.parse(row.chat_channels_json), organizationName: row.name || 'Organization' };
+    } catch {
+      return defaults;
+    }
   };
 
   const getOrgAiConfig = (orgId: string): AiProviderConfig => {
@@ -1386,7 +1408,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       org.id,
       getOrgAiConfig(org.id),
       {
-        channel: 'slack',
+        channel: 'clickup',
         externalConversationId: `CLICKUP-${taskId}`,
         senderName,
         text,
@@ -1433,6 +1455,70 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       'Success'
     );
     res.json({ ok: true, deliveries });
+  });
+
+  // Workspace Chat Channels Presence (Employee-readable, Admin-editable) & Live Bot Simulator
+  app.get('/api/org/channels', requireAuth, (req, res) => {
+    res.json(getOrgChannels(req.auth!.orgId));
+  });
+
+  app.patch('/api/org/channels', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const orgId = req.auth!.orgId;
+    const current = getOrgChannels(orgId);
+    const body = req.body || {};
+    const next = {
+      botDisplayName:
+        typeof body.botDisplayName === 'string' && body.botDisplayName.trim()
+          ? body.botDisplayName.trim().slice(0, 40)
+          : current.botDisplayName,
+      botHandle:
+        typeof body.botHandle === 'string' && body.botHandle.trim()
+          ? body.botHandle.trim().slice(0, 32)
+          : current.botHandle,
+      slack: typeof body.slack === 'boolean' ? body.slack : current.slack,
+      teams: typeof body.teams === 'boolean' ? body.teams : current.teams,
+      skype: typeof body.skype === 'boolean' ? body.skype : current.skype,
+      clickup: typeof body.clickup === 'boolean' ? body.clickup : current.clickup,
+    };
+    db.prepare('UPDATE organizations SET chat_channels_json = ? WHERE id = ?').run(
+      JSON.stringify(next),
+      orgId
+    );
+    writeAudit(orgId, req.auth!.name, 'ORG_CHAT_CHANNELS_UPDATED', next.botDisplayName, 'Success');
+    res.json(getOrgChannels(orgId));
+  });
+
+  app.post('/api/bots/simulate', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const orgId = req.auth!.orgId;
+    const { channel = 'slack', conversationId, senderName, text } = req.body || {};
+    const validChannels = ['slack', 'teams', 'skype', 'clickup'];
+    if (!validChannels.includes(channel) || !text?.trim()) {
+      res.status(400).json({ error: 'Valid channel and message text are required.' });
+      return;
+    }
+
+    const result = await handleChatBotMessage(
+      db,
+      orgId,
+      getOrgAiConfig(orgId),
+      {
+        channel,
+        externalConversationId: String(conversationId || `SIM-${Date.now()}`),
+        senderName: String(senderName || 'Alex Employee'),
+        text: String(text).trim(),
+      },
+      (event, ticketId, escalated) => {
+        const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
+        if (!row) return;
+        const mapped = mapTicketRow(row, true);
+        realtime.broadcastToOrg(orgId, event, mapped, ['technician', 'org_admin']);
+        if (escalated) {
+          void dispatchTicketEvent(db, orgId, 'ticket.updated', mapped);
+        }
+      }
+    );
+
+    res.json(result);
   });
 
   // --- Identity Action Connectors (Entra ID / Okta / Google Workspace / Simulation) ---

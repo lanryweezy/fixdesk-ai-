@@ -23,6 +23,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
       ai_base_url TEXT,
       ai_api_key_enc TEXT,
       gemini_api_key_enc TEXT,
+      chat_channels_json TEXT,
       created_at TEXT NOT NULL
     );
 

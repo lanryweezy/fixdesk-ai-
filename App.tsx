@@ -584,7 +584,7 @@ export default function App() {
         />
         <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-8 lg:py-7">{renderPage()}</main>
       </div>
-      <GlobalAssistant />
+      {role === 'admin' && <GlobalAssistant />}
       {incomingRemoteRequest && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[110] p-4">
           <Card className="max-w-md w-full p-6 space-y-4 shadow-xl">

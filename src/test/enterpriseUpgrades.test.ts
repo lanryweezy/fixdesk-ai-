@@ -199,6 +199,56 @@ describe('Enterprise Upgrades: Closed-Loop Verification, Computer-Use, Playbooks
       const cuHook = await cuHookRes.json();
       expect(cuHook.source).toBe('clickup');
       expect(cuHook.escalatedToHuman).toBe(false);
+
+      // 6. Org Chat Channels (Employee read-only, Admin editable) & Live Bot Simulator
+      const staffPatchChannels = await fetch(`${base}/api/org/channels`, {
+        method: 'PATCH',
+        headers: staffHeaders,
+        body: JSON.stringify({ botDisplayName: 'Hacked Bot' }),
+      });
+      expect(staffPatchChannels.status).toBe(403);
+
+      const adminPatchChannels = await fetch(`${base}/api/org/channels`, {
+        method: 'PATCH',
+        headers: adminHeaders,
+        body: JSON.stringify({ botDisplayName: 'Orbit IT Teammate', botHandle: '@orbit-it', clickup: true }),
+      });
+      expect(adminPatchChannels.status).toBe(200);
+      const employeeChannels = await (
+        await fetch(`${base}/api/org/channels`, { headers: staffHeaders })
+      ).json();
+      expect(employeeChannels.botDisplayName).toBe('Orbit IT Teammate');
+      expect(employeeChannels.clickup).toBe(true);
+
+      const simTurn1 = await (
+        await fetch(`${base}/api/bots/simulate`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            channel: 'slack',
+            conversationId: 'SIM-THREAD-1',
+            senderName: 'Sam Staff',
+            text: 'My WireGuard VPN disconnects every 5 minutes and internal DNS fails',
+          }),
+        })
+      ).json();
+      expect(simTurn1.escalatedToHuman).toBe(false);
+      expect(simTurn1.replyText).toContain('Hi Sam');
+
+      const simTurn2 = await (
+        await fetch(`${base}/api/bots/simulate`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            channel: 'slack',
+            conversationId: 'SIM-THREAD-1',
+            senderName: 'Sam Staff',
+            text: 'still not working please escalate',
+          }),
+        })
+      ).json();
+      expect(simTurn2.escalatedToHuman).toBe(true);
+      expect(simTurn2.assignedTechnician).toBe('Ada Admin');
     } finally {
       await srv.close();
     }

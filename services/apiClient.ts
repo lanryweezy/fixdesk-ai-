@@ -623,6 +623,55 @@ export class FixDeskApiClient {
       method: 'POST',
     });
   }
+  getOrgChannels() {
+    return this.request<{
+      botDisplayName: string;
+      botHandle: string;
+      slack: boolean;
+      teams: boolean;
+      skype: boolean;
+      clickup: boolean;
+      organizationName: string;
+    }>('/api/org/channels');
+  }
+  updateOrgChannels(payload: {
+    botDisplayName?: string;
+    botHandle?: string;
+    slack?: boolean;
+    teams?: boolean;
+    skype?: boolean;
+    clickup?: boolean;
+  }) {
+    return this.request<{
+      botDisplayName: string;
+      botHandle: string;
+      slack: boolean;
+      teams: boolean;
+      skype: boolean;
+      clickup: boolean;
+      organizationName: string;
+    }>('/api/org/channels', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+  simulateBotTurn(payload: {
+    channel: 'slack' | 'teams' | 'skype' | 'clickup';
+    conversationId: string;
+    senderName: string;
+    text: string;
+  }) {
+    return this.request<{
+      ticketId: string;
+      replyText: string;
+      escalatedToHuman: boolean;
+      assignedTechnician?: string;
+      outcome: any;
+    }>('/api/bots/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
   getIdentityConnector() {
     return this.request<{
       provider: 'simulation' | 'entra_id' | 'okta' | 'google_workspace';
