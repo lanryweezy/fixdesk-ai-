@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { generateId } from './auth';
+import type { AiProviderConfig } from './ai';
 import {
   attemptAutonomousResolution,
   pickLeastLoadedTechnician,
@@ -33,7 +34,7 @@ export interface ChatBotTurnResult {
 export async function handleChatBotMessage(
   db: DatabaseSync,
   orgId: string,
-  apiKey: string | null,
+  aiConfigOrKey: AiProviderConfig | string | null,
   input: ChatBotTurnInput,
   onNotify?: (event: 'ticket:created' | 'ticket:updated', ticketId: string, escalated: boolean) => void
 ): Promise<ChatBotTurnResult> {
@@ -89,7 +90,7 @@ export async function handleChatBotMessage(
     ).run(generateId('ACT'), ticketId, orgId, cleanText, input.senderName, now);
   }
 
-  const outcome = await attemptAutonomousResolution(db, orgId, apiKey, {
+  const outcome = await attemptAutonomousResolution(db, orgId, aiConfigOrKey, {
     ticketId,
     title: existing ? existing.title : cleanText.slice(0, 72),
     description: cleanText,

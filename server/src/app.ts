@@ -24,7 +24,12 @@ import {
   aiSystemHealth,
   aiTicketAssist,
   aiTriageTicket,
+  DEFAULT_MODELS,
   resolveApiKey,
+  resolveProviderConfig,
+  testAiProviderConnection,
+  type AiProviderConfig,
+  type AiProviderType,
 } from './ai';
 import { RealtimeHub } from './realtime';
 import { parseAndValidateCommand, scrubPII } from '../../electron/commandSecurity';
@@ -60,6 +65,7 @@ import {
   attemptAutonomousResolution,
   pickLeastLoadedTechnician,
   queueDiagnosticPlaybookForEscalation,
+  runAiCapabilityBenchmark,
 } from './autonomousResolver';
 import { handleChatBotMessage } from './chatBots';
 
@@ -145,6 +151,18 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   } catch {
     // Column already exists
   }
+  for (const colDef of [
+    "ALTER TABLE organizations ADD COLUMN ai_provider TEXT NOT NULL DEFAULT 'builtin';",
+    'ALTER TABLE organizations ADD COLUMN ai_model TEXT;',
+    'ALTER TABLE organizations ADD COLUMN ai_base_url TEXT;',
+    'ALTER TABLE organizations ADD COLUMN ai_api_key_enc TEXT;',
+  ]) {
+    try {
+      db.exec(colDef);
+    } catch {
+      // Column already exists
+    }
+  }
   ensureSsoAndScimTables(db);
   ensureIntegrationsTable(db);
   ensureRagTable(db);
@@ -180,12 +198,43 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     );
   };
 
-  const getOrgApiKey = (orgId: string): string | null => {
+  const getOrgAiConfig = (orgId: string): AiProviderConfig => {
     const row = db
-      .prepare('SELECT gemini_api_key_enc FROM organizations WHERE id = ?')
-      .get(orgId) as { gemini_api_key_enc?: string | null } | undefined;
-    const decrypted = row?.gemini_api_key_enc ? decryptSecret(row.gemini_api_key_enc) : null;
-    return resolveApiKey(decrypted);
+      .prepare(
+        'SELECT ai_provider, ai_model, ai_base_url, ai_api_key_enc, gemini_api_key_enc FROM organizations WHERE id = ?'
+      )
+      .get(orgId) as any;
+    const aiKeyDec = row?.ai_api_key_enc ? decryptSecret(row.ai_api_key_enc) : null;
+    const gemKeyDec = row?.gemini_api_key_enc ? decryptSecret(row.gemini_api_key_enc) : null;
+    return resolveProviderConfig({
+      ai_provider: row?.ai_provider,
+      ai_model: row?.ai_model,
+      ai_base_url: row?.ai_base_url,
+      ai_api_key_decrypted: aiKeyDec,
+      gemini_api_key_decrypted: gemKeyDec,
+    });
+  };
+
+  const getOrgApiKey = (orgId: string): string | null => {
+    const cfg = getOrgAiConfig(orgId);
+    return cfg.provider === 'gemini' ? cfg.apiKey : resolveApiKey(null);
+  };
+
+  const serializeOrg = (org: any, isAdmin: boolean) => {
+    const aiCfg = getOrgAiConfig(org.id);
+    return {
+      id: org.id,
+      name: org.name,
+      aiOpsPolicy: org.ai_ops_policy,
+      aiProvider: aiCfg.provider,
+      aiModel: aiCfg.model,
+      aiBaseUrl: aiCfg.baseUrl || '',
+      hasAiApiKey: Boolean(aiCfg.apiKey),
+      hasGeminiApiKey: Boolean(aiCfg.apiKey),
+      ...(isAdmin
+        ? { enrollmentToken: org.enrollment_token, webhookSecret: org.webhook_secret }
+        : {}),
+    };
   };
 
   const mapTicketRow = (row: any, includeInternal: boolean) => {
@@ -414,17 +463,11 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       name: name.trim(),
     });
 
+    const createdOrg = db.prepare('SELECT * FROM organizations WHERE id = ?').get(orgId) as any;
     res.status(201).json({
       token,
       user: { id: userId, email: normalizedEmail, name: name.trim(), avatar, role: 'org_admin' },
-      organization: {
-        id: orgId,
-        name: organizationName.trim(),
-        enrollmentToken,
-        webhookSecret,
-        aiOpsPolicy: 'manual',
-        hasGeminiApiKey: Boolean(resolveApiKey(null)),
-      },
+      organization: serializeOrg(createdOrg, true),
     });
   });
 
@@ -466,15 +509,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         avatar: user.avatar,
         role: user.role,
       },
-      organization: {
-        id: org.id,
-        name: org.name,
-        aiOpsPolicy: org.ai_ops_policy,
-        hasGeminiApiKey: Boolean(getOrgApiKey(org.id)),
-        ...(user.role === 'org_admin'
-          ? { enrollmentToken: org.enrollment_token, webhookSecret: org.webhook_secret }
-          : {}),
-      },
+      organization: serializeOrg(org, user.role === 'org_admin'),
     });
   });
 
@@ -487,21 +522,30 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(user.organization_id) as any;
     res.json({
       user: { id: user.id, email: user.email, name: user.name, avatar: user.avatar, role: user.role },
-      organization: {
-        id: org.id,
-        name: org.name,
-        aiOpsPolicy: org.ai_ops_policy,
-        hasGeminiApiKey: Boolean(getOrgApiKey(org.id)),
-        ...(user.role === 'org_admin'
-          ? { enrollmentToken: org.enrollment_token, webhookSecret: org.webhook_secret }
-          : {}),
-      },
+      organization: serializeOrg(org, user.role === 'org_admin'),
     });
   });
 
   app.patch('/api/org', requireAuth, requireRoles('org_admin'), (req, res) => {
-    const { name, aiOpsPolicy, geminiApiKey } = req.body || {};
+    const {
+      name,
+      aiOpsPolicy,
+      geminiApiKey,
+      aiProvider,
+      aiModel,
+      aiBaseUrl,
+      aiApiKey,
+      clearAiApiKey,
+    } = req.body || {};
     const orgId = req.auth!.orgId;
+    const validProviders: AiProviderType[] = [
+      'builtin',
+      'openai',
+      'anthropic',
+      'gemini',
+      'ollama',
+      'openai_compatible',
+    ];
 
     if (name && typeof name === 'string' && name.trim()) {
       db.prepare('UPDATE organizations SET name = ? WHERE id = ?').run(name.trim(), orgId);
@@ -509,23 +553,45 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     if (aiOpsPolicy === 'manual' || aiOpsPolicy === 'autonomous') {
       db.prepare('UPDATE organizations SET ai_ops_policy = ? WHERE id = ?').run(aiOpsPolicy, orgId);
     }
-    if (typeof geminiApiKey === 'string' && geminiApiKey.trim()) {
-      db.prepare('UPDATE organizations SET gemini_api_key_enc = ? WHERE id = ?').run(
-        encryptSecret(geminiApiKey.trim()),
+    if (typeof aiProvider === 'string' && validProviders.includes(aiProvider as AiProviderType)) {
+      db.prepare('UPDATE organizations SET ai_provider = ? WHERE id = ?').run(aiProvider, orgId);
+      if (!aiModel) {
+        db.prepare('UPDATE organizations SET ai_model = ? WHERE id = ?').run(
+          DEFAULT_MODELS[aiProvider as AiProviderType],
+          orgId
+        );
+      }
+      writeAudit(orgId, req.auth!.name, 'ORG_AI_PROVIDER_UPDATED', aiProvider, 'Success');
+    }
+    if (typeof aiModel === 'string') {
+      db.prepare('UPDATE organizations SET ai_model = ? WHERE id = ?').run(
+        aiModel.trim() || null,
         orgId
       );
+    }
+    if (typeof aiBaseUrl === 'string') {
+      db.prepare('UPDATE organizations SET ai_base_url = ? WHERE id = ?').run(
+        aiBaseUrl.trim() || null,
+        orgId
+      );
+    }
+    if (clearAiApiKey === true) {
+      db.prepare('UPDATE organizations SET ai_api_key_enc = NULL, gemini_api_key_enc = NULL WHERE id = ?').run(orgId);
+      writeAudit(orgId, req.auth!.name, 'ORG_API_KEY_CLEARED', 'AI API Key', 'Success');
+    } else if (typeof aiApiKey === 'string' && aiApiKey.trim()) {
+      const enc = encryptSecret(aiApiKey.trim());
+      db.prepare('UPDATE organizations SET ai_api_key_enc = ? WHERE id = ?').run(enc, orgId);
+      writeAudit(orgId, req.auth!.name, 'ORG_API_KEY_UPDATED', `AI Key (${aiProvider || 'active'})`, 'Success');
+    } else if (typeof geminiApiKey === 'string' && geminiApiKey.trim()) {
+      const enc = encryptSecret(geminiApiKey.trim());
+      db.prepare(
+        "UPDATE organizations SET gemini_api_key_enc = ?, ai_api_key_enc = ?, ai_provider = 'gemini' WHERE id = ?"
+      ).run(enc, enc, orgId);
       writeAudit(orgId, req.auth!.name, 'ORG_API_KEY_UPDATED', 'Gemini API Key', 'Success');
     }
 
     const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(orgId) as any;
-    res.json({
-      id: org.id,
-      name: org.name,
-      aiOpsPolicy: org.ai_ops_policy,
-      enrollmentToken: org.enrollment_token,
-      webhookSecret: org.webhook_secret,
-      hasGeminiApiKey: Boolean(getOrgApiKey(orgId)),
-    });
+    res.json(serializeOrg(org, true));
   });
 
   app.post('/api/org/enrollment-token/rotate', requireAuth, requireRoles('org_admin'), (req, res) => {
@@ -616,7 +682,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const triage =
       priority && category
         ? { priority, category, sentiment: sentiment || 'Neutral' }
-        : await aiTriageTicket(getOrgApiKey(orgId), title, description);
+        : await aiTriageTicket(getOrgAiConfig(orgId), title, description);
 
     const id = generateId('TICK');
     const now = new Date().toISOString();
@@ -862,7 +928,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
           .get(ticketRow.device_id, orgId) as { id: string; os_platform: string } | undefined)
       : undefined;
 
-    const outcome = await attemptAutonomousResolution(db, orgId, getOrgApiKey(orgId), {
+    const outcome = await attemptAutonomousResolution(db, orgId, getOrgAiConfig(orgId), {
       ticketId: ticketRow.id,
       title: ticketRow.title,
       description: ticketRow.description,
@@ -960,7 +1026,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const result = await handleChatBotMessage(
       db,
       org.id,
-      getOrgApiKey(org.id),
+      getOrgAiConfig(org.id),
       {
         channel,
         externalConversationId: String(activity.conversation?.id || generateId('CONV')),
@@ -1013,7 +1079,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       return;
     }
 
-    const result = await handleChatBotMessage(db, org.id, getOrgApiKey(org.id), {
+    const result = await handleChatBotMessage(db, org.id, getOrgAiConfig(org.id), {
       channel: 'slack',
       externalConversationId: String(evt.thread_ts || evt.channel || generateId('SLK')),
       senderName: String(evt.user_name || evt.user || 'Slack User'),
@@ -1050,7 +1116,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       return;
     }
 
-    const triage = await aiTriageTicket(getOrgApiKey(org.id), title, description);
+    const triage = await aiTriageTicket(getOrgAiConfig(org.id), title, description);
     const id = generateId('TICK');
     const now = new Date().toISOString();
 
@@ -1958,20 +2024,44 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     res.json({ iceServers });
   });
 
-  // --- Centralized AI Proxy ---
+  // --- Centralized Multi-Provider AI Gateway ---
+
+  app.post('/api/ai/test', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const saved = getOrgAiConfig(req.auth!.orgId);
+    const body = req.body || {};
+    const overrideConfig: AiProviderConfig = {
+      provider: (body.aiProvider || saved.provider) as AiProviderType,
+      model: body.aiModel?.trim() || saved.model,
+      baseUrl: body.aiBaseUrl !== undefined ? body.aiBaseUrl?.trim() || null : saved.baseUrl,
+      apiKey: body.aiApiKey?.trim() || saved.apiKey,
+    };
+    const result = await testAiProviderConnection(overrideConfig);
+    res.json(result);
+  });
+
+  app.post('/api/ai/benchmark', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    try {
+      const cfg = getOrgAiConfig(req.auth!.orgId);
+      const report = await runAiCapabilityBenchmark(db, req.auth!.orgId, cfg);
+      res.json(report);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Benchmark failed' });
+    }
+  });
 
   app.post('/api/ai/chat', requireAuth, async (req, res) => {
     try {
       const { message, history, screenshot } = req.body || {};
-      const apiKey = getOrgApiKey(req.auth!.orgId);
+      const aiConfig = getOrgAiConfig(req.auth!.orgId);
+      const embedKey = aiConfig.provider === 'gemini' ? aiConfig.apiKey : null;
       const relevantKb = await semanticSearchSolutions(
         db,
         req.auth!.orgId,
         String(message || ''),
-        apiKey,
+        embedKey,
         3
       );
-      const topKb = relevantKb.filter((s) => (s.relevanceScore || 0) >= 0.15);
+      const topKb = relevantKb.filter((s) => (s.relevanceScore || 0) >= 0.22);
       const kbContext =
         topKb.length > 0
           ? `\n\nRELEVANT ORGANIZATION KNOWLEDGE BASE ARTICLES:\n${topKb
@@ -1982,15 +2072,20 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
               .join('\n')}`
           : '';
       let reply = await aiChat(
-        apiKey,
+        aiConfig,
         `${String(message || '')}${kbContext}`,
         history,
         screenshot
       );
-      if (!apiKey && topKb.length > 0) {
+      if (aiConfig.provider === 'builtin' && topKb.length > 0 && (topKb[0].relevanceScore || 0) >= 0.35) {
         reply = `Based on your organization's Knowledge Base (${topKb[0].id} — "${topKb[0].problemDescription}"):\n\n${topKb[0].solutionDescription}`;
       }
-      res.json({ reply, sources: topKb.map((s) => ({ id: s.id, title: s.problemDescription })) });
+      res.json({
+        reply,
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        sources: topKb.map((s) => ({ id: s.id, title: s.problemDescription })),
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'AI chat failed' });
     }
@@ -1999,7 +2094,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   app.post('/api/ai/triage', requireAuth, async (req, res) => {
     const { title, description } = req.body || {};
     const result = await aiTriageTicket(
-      getOrgApiKey(req.auth!.orgId),
+      getOrgAiConfig(req.auth!.orgId),
       String(title || ''),
       String(description || '')
     );
@@ -2009,7 +2104,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   app.post('/api/ai/ticket-assist', requireAuth, async (req, res) => {
     const { action, ticket, question } = req.body || {};
     const result = await aiTicketAssist(
-      getOrgApiKey(req.auth!.orgId),
+      getOrgAiConfig(req.auth!.orgId),
       action || 'ask',
       ticket || {},
       question
@@ -2021,14 +2116,14 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const rows = db
       .prepare('SELECT id, title, priority, status, category, created_at FROM tickets WHERE organization_id = ? ORDER BY created_at DESC LIMIT 40')
       .all(req.auth!.orgId);
-    const health = await aiSystemHealth(getOrgApiKey(req.auth!.orgId), rows);
+    const health = await aiSystemHealth(getOrgAiConfig(req.auth!.orgId), rows);
     res.json(health);
   });
 
   app.post('/api/ai/diagnose', requireAuth, async (req, res) => {
     const { prompt, history, videoBase64 } = req.body || {};
     const result = await aiDiagnoseIssue(
-      getOrgApiKey(req.auth!.orgId),
+      getOrgAiConfig(req.auth!.orgId),
       String(prompt || ''),
       Array.isArray(history) ? history : [],
       videoBase64

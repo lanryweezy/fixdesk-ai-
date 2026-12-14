@@ -305,23 +305,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
-                Reasoning &amp; Vision
+                Zero-Dependency Engine
               </p>
-              <h3 className="text-sm font-semibold mt-2">Gemini 2.5 Flash</h3>
+              <h3 className="text-sm font-semibold mt-2">FixDesk Built-in IT AI</h3>
               <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
-                Handles ticket categorization, screen-recording analysis, reply drafting, and
-                autonomous Tier-1 resolution with structured JSON outputs.
+                Works out of the box with zero external API keys: 12 verified IT runbook domains,
+                128-dim local semantic RAG, and hard hardware/security escalation guardrails.
               </p>
             </div>
 
             <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
-                Knowledge Retrieval (RAG)
+                Multi-Provider LLMs
               </p>
-              <h3 className="text-sm font-semibold mt-2">text-embedding-004 + Local Fallback</h3>
+              <h3 className="text-sm font-semibold mt-2">OpenAI, Claude, Gemini &amp; Ollama</h3>
               <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
-                Vector-indexes your organization&apos;s solved tickets and runbooks. Automatically
-                falls back to a local 128-dim vector index when offline.
+                Switch models anytime in Settings: OpenAI GPT-4o, Anthropic Claude, Google Gemini,
+                Groq/OpenRouter, or local Ollama for 100% air-gapped networks.
               </p>
             </div>
 
@@ -329,10 +329,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
                 Computer-Use Planner
               </p>
-              <h3 className="text-sm font-semibold mt-2">Pluggable Provider Interface</h3>
+              <h3 className="text-sm font-semibold mt-2">Pluggable Action Interface</h3>
               <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
                 Action plans flow through a strict JSON schema into our native Rust input sidecar,
-                allowing Gemini, Claude, OpenAI, or local VLMs without rewriting endpoint agents.
+                keeping model providers completely decoupled from endpoint execution.
               </p>
             </div>
 
@@ -343,7 +343,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <h3 className="text-sm font-semibold mt-2">Pre-Prompt PII Scrubbing</h3>
               <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
                 Emails, tokens, IPs, and sensitive IDs are redacted before leaving your server.
-                Self-hosted buyers use their own API keys with zero FixDesk AI markup.
+                Self-hosted buyers plug in their own keys or Ollama with $0 AI markup.
               </p>
             </div>
           </div>

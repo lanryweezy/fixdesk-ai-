@@ -18,6 +18,10 @@ export function createDatabase(dbPath: string): DatabaseSync {
       enrollment_token TEXT NOT NULL UNIQUE,
       webhook_secret TEXT NOT NULL,
       ai_ops_policy TEXT NOT NULL DEFAULT 'manual',
+      ai_provider TEXT NOT NULL DEFAULT 'builtin',
+      ai_model TEXT,
+      ai_base_url TEXT,
+      ai_api_key_enc TEXT,
       gemini_api_key_enc TEXT,
       created_at TEXT NOT NULL
     );

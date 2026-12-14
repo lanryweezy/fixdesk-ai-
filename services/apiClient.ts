@@ -17,13 +17,49 @@ export interface AuthUser {
   role: ServerUserRole;
 }
 
+export type AiProviderType =
+  | 'builtin'
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'ollama'
+  | 'openai_compatible';
+
 export interface AuthOrganization {
   id: string;
   name: string;
   aiOpsPolicy: 'manual' | 'autonomous';
+  aiProvider?: AiProviderType;
+  aiModel?: string;
+  aiBaseUrl?: string;
+  hasAiApiKey?: boolean;
   hasGeminiApiKey: boolean;
   enrollmentToken?: string;
   webhookSecret?: string;
+}
+
+export interface AiBenchmarkReport {
+  provider: string;
+  model: string;
+  totalCases: number;
+  passedCases: number;
+  scorePercent: number;
+  autoResolveAccuracy: number;
+  safeEscalationAccuracy: number;
+  piiRedactionPassed: boolean;
+  avgLatencyMs: number;
+  results: Array<{
+    id: string;
+    scenario: string;
+    expectedAction: 'resolve' | 'escalate';
+    actualAction: 'resolve' | 'escalate';
+    passed: boolean;
+    confidence: number;
+    engineUsed: string;
+    triageCategory: string;
+    triagePriority: string;
+    latencyMs: number;
+  }>;
 }
 
 export interface AuthSession {
@@ -228,10 +264,42 @@ export class FixDeskApiClient {
   getMe() {
     return this.request<{ user: AuthUser; organization: AuthOrganization }>('/api/auth/me');
   }
-  updateOrg(payload: { name?: string; aiOpsPolicy?: 'manual' | 'autonomous'; geminiApiKey?: string }) {
+  updateOrg(payload: {
+    name?: string;
+    aiOpsPolicy?: 'manual' | 'autonomous';
+    geminiApiKey?: string;
+    aiProvider?: AiProviderType;
+    aiModel?: string;
+    aiBaseUrl?: string;
+    aiApiKey?: string;
+    clearAiApiKey?: boolean;
+  }) {
     return this.request<AuthOrganization>('/api/org', {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  }
+  testAiProvider(payload?: {
+    aiProvider?: AiProviderType;
+    aiModel?: string;
+    aiBaseUrl?: string;
+    aiApiKey?: string;
+  }) {
+    return this.request<{
+      ok: boolean;
+      provider: AiProviderType;
+      model: string;
+      latencyMs: number;
+      reply?: string;
+      error?: string;
+    }>('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  }
+  runAiBenchmark() {
+    return this.request<AiBenchmarkReport>('/api/ai/benchmark', {
+      method: 'POST',
     });
   }
   rotateEnrollmentToken() {

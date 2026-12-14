@@ -119,7 +119,9 @@ export function scrubPII(text: string): string {
     '[EMAIL_REDACTED]'
   );
   scrubbed = scrubbed.replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, '[IP_REDACTED]');
+  scrubbed = scrubbed.replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[SSN_REDACTED]');
   scrubbed = scrubbed.replace(/AIza[0-9A-Za-z_-]{35}/g, '[API_KEY_REDACTED]');
+  scrubbed = scrubbed.replace(/\bsk-(?:ant-)?[0-9A-Za-z_-]{16,}\b/g, '[API_KEY_REDACTED]');
   scrubbed = scrubbed.replace(
     /(password|secret|api_?key|token|auth)\s*[:=]\s*["']?[^"'\s]+["']?/gi,
     '$1=[REDACTED]'
