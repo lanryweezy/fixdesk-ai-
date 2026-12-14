@@ -9,6 +9,7 @@ interface HeaderProps {
   onWorkspaceChange?: (id: string) => void;
   organizationName?: string;
   onSignOut?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 const DEFAULT_WORKSPACES = [
@@ -26,6 +27,7 @@ export const Header: React.FC<HeaderProps> = ({
   onWorkspaceChange,
   organizationName,
   onSignOut,
+  onOpenCommandPalette,
 }) => {
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [joinCode, setJoinCode] = useState('');
@@ -80,6 +82,19 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-3">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white transition-colors"
+            title="Open quick command palette (Ctrl+K)"
+          >
+            <span>Quick jump</span>
+            <kbd className="font-mono text-[10px] px-1 py-0.5 rounded bg-[#FAF9F7] dark:bg-[#1D1D21] border border-[#E6E5E0] dark:border-[#2E2E35]">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
         <div className="text-right hidden sm:block">
           <p className="text-xs font-semibold text-[#111113] dark:text-white leading-tight">
             {userName}

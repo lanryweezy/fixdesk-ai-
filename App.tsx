@@ -16,6 +16,7 @@ import { SecurityAuditCenter } from './components/SecurityAuditCenter';
 import { DevicesView } from './components/DevicesView';
 import { AuthScreen } from './components/AuthScreen';
 import { LandingPage } from './components/LandingPage';
+import { CommandPalette } from './components/CommandPalette';
 import { Card } from './components/common/Card';
 import { useToast } from './services/ToastContext';
 import {
@@ -45,6 +46,7 @@ export default function App() {
   const { addToast } = useToast();
   const [page, setPage] = useState<Page>('dashboard');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [selectedSolution, setSelectedSolution] = useState<Solution | null>(null);
@@ -156,7 +158,16 @@ export default function App() {
       });
     }
 
+    const handleKeyShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyShortcut);
+
     return () => {
+      window.removeEventListener('keydown', handleKeyShortcut);
       if (typeof offAIOps === 'function') offAIOps();
       if (typeof offNavigate === 'function') offNavigate();
       if (offTicketCreated) offTicketCreated();
@@ -547,6 +558,7 @@ export default function App() {
           onWorkspaceChange={authSession ? undefined : handleWorkspaceChange}
           organizationName={authSession?.organization.name}
           onSignOut={authSession ? handleSignOut : undefined}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
         <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-8 lg:py-7">{renderPage()}</main>
       </div>
@@ -609,6 +621,16 @@ export default function App() {
           onTicketCreated={handleCreateTicket}
         />
       )}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        role={role}
+        tickets={tickets}
+        onNavigate={handleSetPage}
+        onSelectTicket={handleSelectTicket}
+        onNewTicket={() => setIsModalOpen(true)}
+        onToggleDarkMode={handleDarkModeToggle}
+      />
     </div>
   );
 }

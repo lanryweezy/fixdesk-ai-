@@ -1,5 +1,10 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { scrubPII } from '../../electron/commandSecurity';
+import {
+  type AiProviderConfig,
+  invokeExternalLlm,
+  isExternalProviderReady,
+  normalizeAiConfig,
+} from './ai';
 
 export interface RemediationPlaybook {
   id: string;
@@ -104,7 +109,7 @@ export interface ComputerUseProposal {
  * with requiresApproval=true so no GUI or OS action executes without consent.
  */
 export async function proposeComputerUseStep(
-  apiKey: string | null,
+  configOrKey: AiProviderConfig | string | null,
   params: {
     goal: string;
     platform: string;
@@ -112,14 +117,15 @@ export async function proposeComputerUseStep(
     previousSteps?: string[];
   }
 ): Promise<ComputerUseProposal> {
+  const config = normalizeAiConfig(configOrKey);
   const lowerGoal = params.goal.toLowerCase();
-  if (!apiKey) {
+  if (!isExternalProviderReady(config)) {
     if (lowerGoal.includes('vpn') || lowerGoal.includes('wifi') || lowerGoal.includes('dns') || lowerGoal.includes('network')) {
       return {
         action: 'run_playbook',
         requiresApproval: true,
         playbookId: 'pb-net-diag',
-        reasoning: 'Heuristic planner recommends running the deterministic Network & DNS Diagnostic playbook before GUI interaction.',
+        reasoning: 'Built-in planner recommends running the deterministic Network & DNS Diagnostic playbook before GUI interaction.',
       };
     }
     if (lowerGoal.includes('slow') || lowerGoal.includes('cpu') || lowerGoal.includes('memory') || lowerGoal.includes('disk')) {
@@ -127,24 +133,26 @@ export async function proposeComputerUseStep(
         action: 'run_playbook',
         requiresApproval: true,
         playbookId: 'pb-sys-health',
-        reasoning: 'Heuristic planner recommends capturing a safe System Uptime & Process Snapshot first.',
+        reasoning: 'Built-in planner recommends capturing a safe System Uptime & Process Snapshot first.',
+      };
+    }
+    if (lowerGoal.includes('update') || lowerGoal.includes('patch')) {
+      return {
+        action: 'run_playbook',
+        requiresApproval: true,
+        playbookId: 'pb-patch-audit',
+        reasoning: 'Built-in planner recommends running OS Build & Patch Inventory Audit first.',
       };
     }
     return {
       action: 'escalate',
       requiresApproval: true,
       reasoning:
-        'Configure GEMINI_API_KEY on the FixDesk server to enable vision-guided Computer Use proposals, or start a live technician remote session.',
+        'Connect OpenAI, Anthropic Claude, Google Gemini, or a local Ollama vision model in Settings -> AI Engine to enable vision-guided Computer Use proposals, or start a live technician remote session.',
     };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-      generationConfig: { responseMimeType: 'application/json' },
-    });
-
     const playbooksSummary = BUILTIN_PLAYBOOKS.map((p) => `${p.id}: ${p.name} (${p.description})`).join('\n');
     const prompt = `
       You are FixDesk AI's safe IT Computer-Use planner on OS "${params.platform}".
@@ -166,22 +174,15 @@ export async function proposeComputerUseStep(
       Coordinates x and y MUST be normalized floats between 0.0 and 1.0.
     `;
 
-    const parts: any[] = [{ text: prompt }];
-    if (params.screenshotBase64) {
-      const cleanB64 = params.screenshotBase64.includes(',')
-        ? params.screenshotBase64.split(',')[1]
-        : params.screenshotBase64;
-      parts.push({ inlineData: { mimeType: 'image/png', data: cleanB64 } });
-    }
-
-    const res = await model.generateContent({ contents: [{ role: 'user', parts }] });
-    const parsed = JSON.parse(
-      res.response
-        .text()
-        .trim()
-        .replace(/^```json\s*/i, '')
-        .replace(/\s*```$/i, '')
-    );
+    const text = await invokeExternalLlm(config, {
+      jsonMode: true,
+      userPrompt: prompt,
+      imageBase64: params.screenshotBase64,
+    });
+    const cleaned = text.trim().replace(/^```json\s*/i, '').replace(/\s*```$/i, '');
+    const s = cleaned.indexOf('{');
+    const e = cleaned.lastIndexOf('}');
+    const parsed = JSON.parse(s !== -1 && e > s ? cleaned.slice(s, e + 1) : cleaned);
 
     return {
       action: parsed.action || 'escalate',

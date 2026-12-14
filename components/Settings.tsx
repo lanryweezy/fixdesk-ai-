@@ -10,6 +10,7 @@ import type {
   AuthOrganization,
   AiProviderType,
   AiBenchmarkReport,
+  LicenseStatus,
 } from '../services/apiClient';
 
 interface SettingsProps {
@@ -29,7 +30,7 @@ interface SettingsProps {
   onRefreshData?: () => void;
 }
 
-type SettingsTab = 'general' | 'ai' | 'team' | 'integrations' | 'agent';
+type SettingsTab = 'general' | 'ai' | 'billing' | 'team' | 'integrations' | 'agent';
 
 const PROVIDER_META: Array<{
   id: AiProviderType;
@@ -145,6 +146,11 @@ export const Settings: React.FC<SettingsProps> = ({
   const [isBenchmarking, setIsBenchmarking] = useState(false);
   const [benchmarkReport, setBenchmarkReport] = useState<AiBenchmarkReport | null>(null);
 
+  // Billing & License state
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+  const [licenseKeyInput, setLicenseKeyInput] = useState('');
+  const [isActivatingLicense, setIsActivatingLicense] = useState(false);
+
   // Endpoint enrollment state
   const [enrollUrl, setEnrollUrl] = useState(authSession?.serverUrl || 'http://localhost:4000');
   const [enrollToken, setEnrollToken] = useState('');
@@ -177,6 +183,42 @@ export const Settings: React.FC<SettingsProps> = ({
       window.electronAPI.getAgentStatus().then(setAgentStatus).catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    if (!apiClient) return;
+    apiClient
+      .getLicenseStatus()
+      .then((res) => setLicenseStatus(res.status))
+      .catch(() => {});
+  }, [apiClient]);
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apiClient || !licenseKeyInput.trim()) return;
+    setIsActivatingLicense(true);
+    try {
+      const res = await apiClient.activateLicense(licenseKeyInput.trim());
+      setLicenseStatus(res.status);
+      setLicenseKeyInput('');
+      addToast(`Activated ${res.status.displayName}`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setIsActivatingLicense(false);
+    }
+  };
+
+  const handleRemoveLicense = async () => {
+    if (!apiClient) return;
+    if (!confirm('Revert this organization back to Starter (Free) limits?')) return;
+    try {
+      const res = await apiClient.removeLicense();
+      setLicenseStatus(res.status);
+      addToast('Reverted to Starter (Free) plan', 'info');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
 
   const currentProviderMeta =
     PROVIDER_META.find((p) => p.id === aiProvider) || PROVIDER_META[0];
@@ -403,6 +445,7 @@ export const Settings: React.FC<SettingsProps> = ({
   const tabs: Array<{ id: SettingsTab; label: string; visible: boolean }> = [
     { id: 'general', label: 'General', visible: true },
     { id: 'ai', label: 'AI Engine', visible: role === 'admin' },
+    { id: 'billing', label: 'Billing & License', visible: Boolean(apiClient && authSession) },
     { id: 'team', label: 'Team & Bots', visible: Boolean(apiClient && authSession) },
     {
       id: 'integrations',
@@ -934,7 +977,171 @@ export const Settings: React.FC<SettingsProps> = ({
         </div>
       )}
 
-      {/* TAB 3: TEAM & BOTS */}
+      {/* TAB 3: BILLING & COMMERCIAL LICENSE */}
+      {activeTab === 'billing' && apiClient && authSession && (
+        <div className="space-y-5">
+          <Card className="p-0 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] flex items-center justify-between">
+              <h2 className="text-[11px] font-mono uppercase tracking-wider text-[#71717A]">
+                Active Plan &amp; Quotas
+              </h2>
+              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                {licenseStatus?.billingType === 'perpetual'
+                  ? 'PERPETUAL LICENSE'
+                  : licenseStatus?.billingType === 'subscription'
+                  ? 'ACTIVE SUBSCRIPTION'
+                  : 'STARTER FREE'}
+              </span>
+            </div>
+
+            <div className="p-5 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                    {licenseStatus?.displayName || 'Starter (Free)'}
+                  </h3>
+                  <p className="text-xs text-[#71717A] mt-0.5">
+                    {licenseStatus?.licenseId
+                      ? `License ${licenseStatus.licenseId} · Issued to ${licenseStatus.licensedTo}${
+                          licenseStatus.updatesUntil
+                            ? ` · Updates through ${new Date(licenseStatus.updatesUntil).toLocaleDateString()}`
+                            : ' · Lifetime updates'
+                        }`
+                      : 'Free tier includes up to 15 enrolled endpoints and 2 IT technicians.'}
+                  </p>
+                </div>
+                {licenseStatus?.licenseId && isOrgAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveLicense()}
+                    className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 self-start sm:self-auto"
+                  >
+                    Remove license
+                  </button>
+                )}
+              </div>
+
+              {/* Usage Meters */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B]">
+                  <div className="flex items-center justify-between text-xs mb-2">
+                    <span className="text-[#52525B] dark:text-[#A1A1AA]">Enrolled Endpoints</span>
+                    <span className="font-mono font-medium text-[#111113] dark:text-white tabular-nums">
+                      {licenseStatus?.currentEndpoints ?? 0} /{' '}
+                      {licenseStatus?.maxEndpoints === null ? 'Unlimited' : licenseStatus?.maxEndpoints ?? 15}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[#E6E5E0] dark:bg-[#26262B] overflow-hidden">
+                    <div
+                      className="h-full bg-[#111113] dark:bg-white rounded-full"
+                      style={{
+                        width:
+                          licenseStatus?.maxEndpoints === null
+                            ? '12%'
+                            : `${Math.min(
+                                100,
+                                Math.round(
+                                  ((licenseStatus?.currentEndpoints || 0) /
+                                    Math.max(1, licenseStatus?.maxEndpoints || 15)) *
+                                    100
+                                )
+                              )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B]">
+                  <div className="flex items-center justify-between text-xs mb-2">
+                    <span className="text-[#52525B] dark:text-[#A1A1AA]">IT Technician Seats</span>
+                    <span className="font-mono font-medium text-[#111113] dark:text-white tabular-nums">
+                      {licenseStatus?.currentTechnicians ?? 1} /{' '}
+                      {licenseStatus?.maxTechnicians === null ? 'Unlimited' : licenseStatus?.maxTechnicians ?? 2}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[#E6E5E0] dark:bg-[#26262B] overflow-hidden">
+                    <div
+                      className="h-full bg-[#111113] dark:bg-white rounded-full"
+                      style={{
+                        width:
+                          licenseStatus?.maxTechnicians === null
+                            ? '12%'
+                            : `${Math.min(
+                                100,
+                                Math.round(
+                                  ((licenseStatus?.currentTechnicians || 1) /
+                                    Math.max(1, licenseStatus?.maxTechnicians || 2)) *
+                                    100
+                                )
+                              )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Feature Entitlements */}
+              {licenseStatus && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] text-xs">
+                  {[
+                    ['Autonomous Tier-1 AI', licenseStatus.features.autonomousAi],
+                    ['Teams / Skype / Slack Bots', licenseStatus.features.chatBots],
+                    ['Fleet Batch Playbooks', licenseStatus.features.batchPlaybooks],
+                    ['OIDC SSO & SCIM 2.0', licenseStatus.features.ssoAndScim],
+                    ['Jira & ServiceNow Sync', licenseStatus.features.itsmIntegrations],
+                    ['White-Label / Air-Gapped', licenseStatus.features.whiteLabel],
+                  ].map(([label, enabled]) => (
+                    <div
+                      key={String(label)}
+                      className="flex items-center gap-2 py-1 text-[#3F3F46] dark:text-[#D4D4D8]"
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          enabled ? 'bg-emerald-600' : 'bg-[#D4D4CE] dark:bg-[#3F3F46]'
+                        }`}
+                      />
+                      <span className={enabled ? '' : 'text-[#A1A1AA]'}>{String(label)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Card>
+
+          {isOrgAdmin && (
+            <Card className="p-0 overflow-hidden">
+              <div className="px-5 py-3 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+                <h2 className="text-[11px] font-mono uppercase tracking-wider text-[#71717A]">
+                  Activate Commercial / One-Time Perpetual License Key
+                </h2>
+              </div>
+              <form onSubmit={handleActivateLicense} className="p-5 space-y-3">
+                <p className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
+                  Paste a signed <code className="font-mono">FXLIC-...</code> license key (SMB Perpetual $1,499, Company Perpetual $4,999, Site License $14,999, or Cloud Team/Enterprise). Verification runs 100% offline with zero phone-home.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={licenseKeyInput}
+                    onChange={(e) => setLicenseKeyInput(e.target.value)}
+                    placeholder="FXLIC-eyJ2IjoxLC..."
+                    className="flex-1 px-3 py-2 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!licenseKeyInput.trim() || isActivatingLicense}
+                    className="px-4 py-2 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90 disabled:opacity-40 shrink-0"
+                  >
+                    {isActivatingLicense ? 'Verifying...' : 'Activate license'}
+                  </button>
+                </div>
+              </form>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: TEAM & BOTS */}
       {activeTab === 'team' && apiClient && authSession && (
         <TeamDeployment
           apiClient={apiClient}

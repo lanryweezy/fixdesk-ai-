@@ -68,6 +68,12 @@ import {
   runAiCapabilityBenchmark,
 } from './autonomousResolver';
 import { handleChatBotMessage } from './chatBots';
+import {
+  ensureLicenseColumns,
+  getOrganizationLicenseStatus,
+  PLAN_CATALOG,
+  verifySignedLicenseKey,
+} from './licensing';
 
 declare global {
   namespace Express {
@@ -166,6 +172,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   ensureSsoAndScimTables(db);
   ensureIntegrationsTable(db);
   ensureRagTable(db);
+  ensureLicenseColumns(db);
   const app = express();
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer, db);
@@ -634,6 +641,17 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       return;
     }
 
+    // Enforce technician seat limit from active plan/license
+    if (role === 'technician' || role === 'org_admin') {
+      const lic = getOrganizationLicenseStatus(db, req.auth!.orgId);
+      if (lic.maxTechnicians !== null && lic.currentTechnicians >= lic.maxTechnicians) {
+        res.status(402).json({
+          error: `Technician seat limit reached (${lic.currentTechnicians}/${lic.maxTechnicians}) on ${lic.displayName}. Upgrade or activate a commercial license in Settings -> Billing & License.`,
+        });
+        return;
+      }
+    }
+
     const id = generateId('USR');
     const avatar = makeAvatar(name);
     const now = new Date().toISOString();
@@ -652,6 +670,113 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       role,
       createdAt: now,
     });
+  });
+
+  app.patch('/api/org/users/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { role } = req.body || {};
+    const validRoles: UserRole[] = ['end_user', 'technician', 'org_admin'];
+    if (!validRoles.includes(role)) {
+      res.status(400).json({ error: 'Invalid role.' });
+      return;
+    }
+    const target = db
+      .prepare('SELECT id, email, name, avatar, role, created_at FROM users WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (target.id === req.auth!.sub && role !== 'org_admin') {
+      res.status(400).json({ error: 'You cannot demote your own org_admin account.' });
+      return;
+    }
+    if (
+      (role === 'technician' || role === 'org_admin') &&
+      target.role === 'end_user'
+    ) {
+      const lic = getOrganizationLicenseStatus(db, req.auth!.orgId);
+      if (lic.maxTechnicians !== null && lic.currentTechnicians >= lic.maxTechnicians) {
+        res.status(402).json({
+          error: `Technician seat limit reached (${lic.currentTechnicians}/${lic.maxTechnicians}) on ${lic.displayName}.`,
+        });
+        return;
+      }
+    }
+    db.prepare('UPDATE users SET role = ? WHERE id = ? AND organization_id = ?').run(
+      role,
+      target.id,
+      req.auth!.orgId
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'USER_ROLE_UPDATED', `${target.email} -> ${role}`, 'Success');
+    res.json({
+      id: target.id,
+      email: target.email,
+      name: target.name,
+      avatar: target.avatar,
+      role,
+      createdAt: target.created_at,
+    });
+  });
+
+  app.delete('/api/org/users/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    if (req.params.id === req.auth!.sub) {
+      res.status(400).json({ error: 'You cannot remove your own account.' });
+      return;
+    }
+    const target = db
+      .prepare('SELECT id, email FROM users WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as { id: string; email: string } | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    db.prepare('DELETE FROM users WHERE id = ? AND organization_id = ?').run(
+      target.id,
+      req.auth!.orgId
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'USER_REMOVED', target.email, 'Success');
+    res.json({ ok: true });
+  });
+
+  // --- Commercial Licensing & Plan Entitlements ---
+
+  app.get('/api/org/license', requireAuth, (req, res) => {
+    const status = getOrganizationLicenseStatus(db, req.auth!.orgId);
+    res.json({ status, catalog: Object.values(PLAN_CATALOG) });
+  });
+
+  app.post('/api/org/license/activate', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { licenseKey } = req.body || {};
+    if (!licenseKey || typeof licenseKey !== 'string') {
+      res.status(400).json({ error: 'licenseKey is required.' });
+      return;
+    }
+    const verified = verifySignedLicenseKey(licenseKey);
+    if (!verified.valid || !verified.payload) {
+      res.status(400).json({ error: verified.error || 'Invalid license key.' });
+      return;
+    }
+    db.prepare('UPDATE organizations SET plan_id = ?, license_key = ? WHERE id = ?').run(
+      verified.payload.planId,
+      licenseKey.trim(),
+      req.auth!.orgId
+    );
+    writeAudit(
+      req.auth!.orgId,
+      req.auth!.name,
+      'LICENSE_ACTIVATED',
+      `${verified.payload.planId} (${verified.payload.licenseId})`,
+      'Success'
+    );
+    res.json({ status: getOrganizationLicenseStatus(db, req.auth!.orgId) });
+  });
+
+  app.delete('/api/org/license', requireAuth, requireRoles('org_admin'), (req, res) => {
+    db.prepare("UPDATE organizations SET plan_id = 'starter_free', license_key = NULL WHERE id = ?").run(
+      req.auth!.orgId
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'LICENSE_REMOVED', 'Reverted to starter_free', 'Success');
+    res.json({ status: getOrganizationLicenseStatus(db, req.auth!.orgId) });
   });
 
   // --- Tickets & Inbound Webhook ---
@@ -1174,6 +1299,14 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       return;
     }
 
+    const lic = getOrganizationLicenseStatus(db, org.id);
+    if (lic.maxEndpoints !== null && lic.currentEndpoints >= lic.maxEndpoints) {
+      res.status(402).json({
+        error: `Endpoint limit reached (${lic.currentEndpoints}/${lic.maxEndpoints}) on ${lic.displayName}. Upgrade or activate a commercial license in Settings -> Billing & License.`,
+      });
+      return;
+    }
+
     const deviceId = generateId('DEV');
     const deviceToken = generateOpaqueToken('fxd');
     const now = new Date().toISOString();
@@ -1658,7 +1791,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       res.status(400).json({ error: 'goal is required.' });
       return;
     }
-    const proposal = await proposeComputerUseStep(getOrgApiKey(req.auth!.orgId), {
+    const proposal = await proposeComputerUseStep(getOrgAiConfig(req.auth!.orgId), {
       goal: String(goal),
       platform: String(platform),
       screenshotBase64,

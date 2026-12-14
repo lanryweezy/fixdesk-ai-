@@ -62,6 +62,30 @@ export interface AiBenchmarkReport {
   }>;
 }
 
+export interface LicenseStatus {
+  planId: string;
+  displayName: string;
+  billingType: 'free' | 'subscription' | 'perpetual';
+  licensedTo: string | null;
+  licenseId: string | null;
+  issuedAt: string | null;
+  updatesUntil: string | null;
+  expiresAt: string | null;
+  isValid: boolean;
+  maxEndpoints: number | null;
+  maxTechnicians: number | null;
+  currentEndpoints: number;
+  currentTechnicians: number;
+  features: {
+    autonomousAi: boolean;
+    chatBots: boolean;
+    batchPlaybooks: boolean;
+    ssoAndScim: boolean;
+    itsmIntegrations: boolean;
+    whiteLabel: boolean;
+  };
+}
+
 export interface AuthSession {
   serverUrl: string;
   token: string;
@@ -314,6 +338,31 @@ export class FixDeskApiClient {
     return this.request<OrgMember>('/api/org/users', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  }
+  updateOrgUserRole(id: string, role: ServerUserRole) {
+    return this.request<OrgMember>(`/api/org/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    });
+  }
+  deleteOrgUser(id: string) {
+    return this.request<{ ok: boolean }>(`/api/org/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+  getLicenseStatus() {
+    return this.request<{ status: LicenseStatus; catalog: any[] }>('/api/org/license');
+  }
+  activateLicense(licenseKey: string) {
+    return this.request<{ status: LicenseStatus }>('/api/org/license/activate', {
+      method: 'POST',
+      body: JSON.stringify({ licenseKey }),
+    });
+  }
+  removeLicense() {
+    return this.request<{ status: LicenseStatus }>('/api/org/license', {
+      method: 'DELETE',
     });
   }
 

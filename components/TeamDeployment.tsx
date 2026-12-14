@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from './common/Card';
-import { PlusIcon } from './icons/Icons';
+import { PlusIcon, TrashIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import type {
   FixDeskApiClient,
@@ -76,6 +76,27 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
     }
   };
 
+  const handleChangeRole = async (member: OrgMember, nextRole: ServerUserRole) => {
+    try {
+      const updated = await apiClient.updateOrgUserRole(member.id, nextRole);
+      setMembers((prev) => prev.map((m) => (m.id === member.id ? updated : m)));
+      addToast(`Updated ${member.name} to ${nextRole.replace('_', ' ')}`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleDeleteMember = async (member: OrgMember) => {
+    if (!confirm(`Remove ${member.name} (${member.email}) from ${organization.name}?`)) return;
+    try {
+      await apiClient.deleteOrgUser(member.id);
+      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+      addToast(`Removed ${member.name}`, 'info');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
   const webhookUrl = `${apiClient.getServerUrl()}/api/webhooks/inbound-ticket`;
 
   return (
@@ -105,9 +126,33 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
                     <p className="text-[11px] text-[#71717A] truncate">{m.email}</p>
                   </div>
                 </div>
-                <span className="px-2 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono uppercase text-[#52525B] dark:text-[#A1A1AA]">
-                  {m.role.replace('_', ' ')}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isOrgAdmin ? (
+                    <>
+                      <select
+                        value={m.role}
+                        onChange={(e) => void handleChangeRole(m, e.target.value as ServerUserRole)}
+                        className="px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] font-mono text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
+                      >
+                        <option value="end_user">end user</option>
+                        <option value="technician">technician</option>
+                        <option value="org_admin">org admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMember(m)}
+                        className="p-1 text-[#71717A] hover:text-red-600 rounded"
+                        title={`Remove ${m.name}`}
+                      >
+                        <TrashIcon className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono uppercase text-[#52525B] dark:text-[#A1A1AA]">
+                      {m.role.replace('_', ' ')}
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
           </div>
