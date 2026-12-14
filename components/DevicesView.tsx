@@ -33,6 +33,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     Array<{ id: string; name: string; category: string; description: string; risk: string }>
   >([]);
   const [commandInput, setCommandInput] = useState('');
+  const [groupFilter, setGroupFilter] = useState<string>('All');
+  const [batchPlaybookId, setBatchPlaybookId] = useState<string>('pb-patch-audit');
   const [isLoading, setIsLoading] = useState(true);
   const [isQueuing, setIsQueuing] = useState(false);
 
@@ -119,6 +121,41 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       addToast((err as Error).message, 'error');
     }
   };
+
+  const handleRunBatchPlaybook = async () => {
+    if (!apiClient || !batchPlaybookId) return;
+    try {
+      const res = await apiClient.runBatchPlaybook({
+        playbookId: batchPlaybookId,
+        deviceGroup: groupFilter,
+      });
+      addToast(
+        `Queued ${res.queuedCount} command(s) across ${res.targetCount} device(s) in "${groupFilter}"`,
+        'success'
+      );
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleChangeDeviceGroup = async (deviceId: string, deviceGroup: string) => {
+    if (!apiClient) return;
+    try {
+      await apiClient.updateDeviceMeta(deviceId, { deviceGroup });
+      setDevices((prev) => prev.map((d) => (d.id === deviceId ? { ...d, deviceGroup } : d)));
+      if (selectedDevice?.id === deviceId) {
+        setSelectedDevice((prev) => (prev ? { ...prev, deviceGroup } : null));
+      }
+      addToast(`Moved device to ${deviceGroup}`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const visibleDevices =
+    groupFilter === 'All'
+      ? devices
+      : devices.filter((d) => (d.deviceGroup || 'General') === groupFilter);
 
   const handleQueueCommand = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,9 +252,51 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           </p>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {['All', 'General', 'Engineering', 'Finance', 'Remote', 'Servers'].map((grp) => (
+                <button
+                  key={grp}
+                  type="button"
+                  onClick={() => setGroupFilter(grp)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    groupFilter === grp
+                      ? 'bg-brand-primary text-white'
+                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {grp}
+                </button>
+              ))}
+            </div>
+            {playbooks.length > 0 && (
+              <div className="flex items-center gap-2">
+                <select
+                  value={batchPlaybookId}
+                  onChange={(e) => setBatchPlaybookId(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold"
+                >
+                  {playbooks.map((pb) => (
+                    <option key={pb.id} value={pb.id}>
+                      {pb.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleRunBatchPlaybook()}
+                  className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold hover:bg-slate-800"
+                >
+                  Run on {groupFilter} ({visibleDevices.length})
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
-            {devices.map((device) => (
+            {visibleDevices.map((device) => (
               <Card
                 key={device.id}
                 onClick={() => setSelectedDevice(device)}
@@ -240,7 +319,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       </p>
                       <p className="text-xs text-slate-500">
                         {device.osDistro || device.osPlatform} {device.osRelease || ''} - User:{' '}
-                        {device.loggedInUser || 'Unknown'}
+                        {device.loggedInUser || 'Unknown'} - Group:{' '}
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          {device.deviceGroup || 'General'}
+                        </span>
                       </p>
                     </div>
                   </div>
@@ -270,13 +352,26 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           <Card className="p-5 flex flex-col h-[520px]">
             {selectedDevice ? (
               <>
-                <div className="pb-3 border-b border-slate-200 dark:border-slate-700">
-                  <h3 className="font-bold text-slate-800 dark:text-slate-100">
-                    {selectedDevice.hostname}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {selectedDevice.cpuModel || selectedDevice.arch} ({selectedDevice.totalMemory || 'N/A'})
-                  </p>
+                <div className="pb-3 border-b border-slate-200 dark:border-slate-700 flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-slate-800 dark:text-slate-100">
+                      {selectedDevice.hostname}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {selectedDevice.cpuModel || selectedDevice.arch} ({selectedDevice.totalMemory || 'N/A'})
+                    </p>
+                  </div>
+                  <select
+                    value={selectedDevice.deviceGroup || 'General'}
+                    onChange={(e) => void handleChangeDeviceGroup(selectedDevice.id, e.target.value)}
+                    className="px-2 py-1 text-[11px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    {['General', 'Engineering', 'Finance', 'Remote', 'Servers'].map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {playbooks.length > 0 && (
@@ -364,6 +459,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             )}
           </Card>
         </div>
+        </>
       )}
     </div>
   );

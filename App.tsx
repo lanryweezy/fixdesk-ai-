@@ -15,6 +15,7 @@ import { AutomationRules } from './components/AutomationRules';
 import { SecurityAuditCenter } from './components/SecurityAuditCenter';
 import { DevicesView } from './components/DevicesView';
 import { AuthScreen } from './components/AuthScreen';
+import { LandingPage } from './components/LandingPage';
 import { Card } from './components/common/Card';
 import { useToast } from './services/ToastContext';
 import {
@@ -69,9 +70,8 @@ export default function App() {
     setActiveApiClient(client);
     return client;
   });
-  const [standaloneMode, setStandaloneMode] = useState<boolean>(() => {
-    return Boolean(loadSavedSession()) ? false : false;
-  });
+  const [standaloneMode, setStandaloneMode] = useState<boolean>(false);
+  const [authViewMode, setAuthViewMode] = useState<'landing' | 'login' | 'register'>('landing');
   const [incomingRemoteRequest, setIncomingRemoteRequest] = useState<{
     sessionId: string;
     ticketId?: string;
@@ -439,10 +439,20 @@ export default function App() {
   };
 
   if (!authSession && !standaloneMode) {
+    if (authViewMode === 'landing') {
+      return (
+        <LandingPage
+          onOpenAuth={(mode) => setAuthViewMode(mode)}
+          onContinueOffline={() => setStandaloneMode(true)}
+        />
+      );
+    }
     return (
       <AuthScreen
+        initialMode={authViewMode}
         onAuthenticated={handleAuthenticated}
         onContinueOffline={() => setStandaloneMode(true)}
+        onBackToLanding={() => setAuthViewMode('landing')}
       />
     );
   }

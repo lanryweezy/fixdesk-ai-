@@ -56,6 +56,12 @@ import {
   indexSolutionEmbedding,
   semanticSearchSolutions,
 } from './rag';
+import {
+  attemptAutonomousResolution,
+  pickLeastLoadedTechnician,
+  queueDiagnosticPlaybookForEscalation,
+} from './autonomousResolver';
+import { handleChatBotMessage } from './chatBots';
 
 declare global {
   namespace Express {
@@ -128,6 +134,17 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     process.env.FIXDESK_DB_PATH ||
     path.join(process.cwd(), 'data', 'fixdesk.sqlite');
   const db = createDatabase(dbPath);
+  // Safe additive migrations for existing SQLite files
+  try {
+    db.exec("ALTER TABLE devices ADD COLUMN device_group TEXT NOT NULL DEFAULT 'General';");
+  } catch {
+    // Column already exists
+  }
+  try {
+    db.exec("ALTER TABLE devices ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';");
+  } catch {
+    // Column already exists
+  }
   ensureSsoAndScimTables(db);
   ensureIntegrationsTable(db);
   ensureRagTable(db);
@@ -828,6 +845,190 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     res.json({ updated: ticketIds.length });
   });
 
+  // Autonomous Tier-1 AI Resolution (Fix-First, Escalate-Only-When-Needed)
+  app.post('/api/tickets/:id/auto-resolve', requireAuth, async (req, res) => {
+    const orgId = req.auth!.orgId;
+    const ticketRow = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!ticketRow) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+
+    const deviceRow = ticketRow.device_id
+      ? (db
+          .prepare('SELECT id, os_platform FROM devices WHERE id = ? AND organization_id = ?')
+          .get(ticketRow.device_id, orgId) as { id: string; os_platform: string } | undefined)
+      : undefined;
+
+    const outcome = await attemptAutonomousResolution(db, orgId, getOrgApiKey(orgId), {
+      ticketId: ticketRow.id,
+      title: ticketRow.title,
+      description: ticketRow.description,
+      reporterName: ticketRow.reporter_name,
+      deviceId: deviceRow?.id,
+      devicePlatform: deviceRow?.os_platform,
+    });
+
+    const now = new Date().toISOString();
+    let assignedTech: { id: string; name: string; email: string } | null = null;
+    let queuedCommandIds: string[] = [];
+
+    if (outcome.resolved) {
+      db.prepare(
+        "UPDATE tickets SET status = 'AI Resolved', resolution = ?, updated_at = ? WHERE id = ?"
+      ).run(outcome.responseMessage, now, ticketRow.id);
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, 'resolution', ?, 'FixDesk AI', 0, ?)`
+      ).run(generateId('ACT'), ticketRow.id, orgId, outcome.responseMessage, now);
+    } else {
+      assignedTech = pickLeastLoadedTechnician(db, orgId);
+      if (deviceRow && outcome.recommendedPlaybookId) {
+        queuedCommandIds = queueDiagnosticPlaybookForEscalation(
+          db,
+          orgId,
+          deviceRow.id,
+          outcome.recommendedPlaybookId
+        );
+      }
+      db.prepare(
+        `UPDATE tickets
+         SET status = 'Needs Attention', assigned_to_id = COALESCE(?, assigned_to_id),
+             assigned_to_name = COALESCE(?, assigned_to_name), updated_at = ?
+         WHERE id = ?`
+      ).run(assignedTech?.id || null, assignedTech?.name || null, now, ticketRow.id);
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, 'note', ?, 'FixDesk AI', 1, ?)`
+      ).run(
+        generateId('ACT'),
+        ticketRow.id,
+        orgId,
+        `Escalated to ${assignedTech?.name || 'Human IT'}: ${outcome.escalationReason || 'Requires technician review.'}`,
+        now
+      );
+    }
+
+    const updated = mapTicketRow(
+      db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketRow.id),
+      req.auth!.role !== 'end_user'
+    );
+    realtime.broadcastToOrg(orgId, 'ticket:updated', updated);
+    if (outcome.escalatedToHuman) {
+      void dispatchTicketEvent(db, orgId, 'ticket.updated', updated);
+    }
+
+    res.json({
+      ticket: updated,
+      outcome,
+      assignedTechnician: assignedTech?.name || null,
+      queuedCommandIds,
+    });
+  });
+
+  // Two-Way Microsoft Teams & Skype Bot Framework Endpoint
+  app.post('/api/bots/microsoft/messages', async (req, res) => {
+    const secret = String(req.headers['x-fixdesk-webhook-secret'] || req.query.secret || '');
+    if (!secret) {
+      res.status(401).json({ error: 'Missing X-FixDesk-Webhook-Secret header or secret query param' });
+      return;
+    }
+    const org = db
+      .prepare('SELECT * FROM organizations WHERE webhook_secret = ?')
+      .get(secret) as any;
+    if (!org) {
+      res.status(401).json({ error: 'Invalid bot secret' });
+      return;
+    }
+
+    const activity = req.body || {};
+    if (activity.type && activity.type !== 'message') {
+      res.json({ type: 'message', text: 'FixDesk AI IT Support Bot connected.' });
+      return;
+    }
+
+    const channelId = String(activity.channelId || 'teams').toLowerCase();
+    const channel: 'skype' | 'teams' = channelId.includes('skype') ? 'skype' : 'teams';
+    const text = String(activity.text || '').trim();
+    if (!text) {
+      res.status(400).json({ error: 'Activity text is required.' });
+      return;
+    }
+
+    const result = await handleChatBotMessage(
+      db,
+      org.id,
+      getOrgApiKey(org.id),
+      {
+        channel,
+        externalConversationId: String(activity.conversation?.id || generateId('CONV')),
+        senderName: String(activity.from?.name || 'Employee'),
+        senderEmail: activity.from?.email,
+        text,
+      },
+      (event, ticketId, escalated) => {
+        const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
+        if (!row) return;
+        const mapped = mapTicketRow(row, true);
+        realtime.broadcastToOrg(org.id, event, mapped, ['technician', 'org_admin']);
+        if (escalated) {
+          void dispatchTicketEvent(db, org.id, 'ticket.updated', mapped);
+        }
+      }
+    );
+
+    res.json({
+      type: 'message',
+      channelId: channel,
+      text: result.replyText,
+      ticketId: result.ticketId,
+      escalatedToHuman: result.escalatedToHuman,
+      assignedTechnician: result.assignedTechnician || null,
+    });
+  });
+
+  // Two-Way Slack Events API Endpoint
+  app.post('/api/bots/slack/events', async (req, res) => {
+    const body = req.body || {};
+    if (body.type === 'url_verification' && body.challenge) {
+      res.json({ challenge: body.challenge });
+      return;
+    }
+
+    const secret = String(req.headers['x-fixdesk-webhook-secret'] || req.query.secret || '');
+    const org = secret
+      ? (db.prepare('SELECT * FROM organizations WHERE webhook_secret = ?').get(secret) as any)
+      : undefined;
+    if (!org) {
+      res.status(401).json({ error: 'Invalid Slack bot secret' });
+      return;
+    }
+
+    const evt = body.event || body;
+    const text = String(evt.text || '').trim();
+    if (!text) {
+      res.json({ ok: true });
+      return;
+    }
+
+    const result = await handleChatBotMessage(db, org.id, getOrgApiKey(org.id), {
+      channel: 'slack',
+      externalConversationId: String(evt.thread_ts || evt.channel || generateId('SLK')),
+      senderName: String(evt.user_name || evt.user || 'Slack User'),
+      text,
+    });
+
+    res.json({
+      ok: true,
+      replyText: result.replyText,
+      ticketId: result.ticketId,
+      escalatedToHuman: result.escalatedToHuman,
+      assignedTechnician: result.assignedTechnician || null,
+    });
+  });
+
   // Inbound Email / Slack / Teams / Webhook-to-Ticket
   app.post('/api/webhooks/inbound-ticket', async (req, res) => {
     const secret = String(req.headers['x-fixdesk-webhook-secret'] || '');
@@ -1007,6 +1208,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         loggedInUser: d.logged_in_user,
         ipAddress: d.ip_address,
         agentVersion: d.agent_version,
+        deviceGroup: d.device_group || 'General',
+        tags: JSON.parse(d.tags_json || '[]'),
         cpuUsage: d.cpu_usage,
         memUsage: d.mem_usage,
         diskUsage: d.disk_usage,
@@ -1017,6 +1220,95 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       }))
     );
   });
+
+  app.patch('/api/devices/:id', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    const { deviceGroup, tags } = req.body || {};
+    const nextGroup =
+      typeof deviceGroup === 'string' && deviceGroup.trim()
+        ? deviceGroup.trim()
+        : existing.device_group || 'General';
+    const nextTags = Array.isArray(tags)
+      ? JSON.stringify(tags.map((t) => String(t).trim()).filter(Boolean))
+      : existing.tags_json || '[]';
+
+    db.prepare('UPDATE devices SET device_group = ?, tags_json = ? WHERE id = ? AND organization_id = ?').run(
+      nextGroup,
+      nextTags,
+      existing.id,
+      req.auth!.orgId
+    );
+    res.json({ id: existing.id, deviceGroup: nextGroup, tags: JSON.parse(nextTags) });
+  });
+
+  app.post(
+    '/api/devices/batch-playbook',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const { playbookId, deviceGroup, deviceIds } = req.body || {};
+      if (!playbookId) {
+        res.status(400).json({ error: 'playbookId is required.' });
+        return;
+      }
+
+      const targets =
+        Array.isArray(deviceIds) && deviceIds.length > 0
+          ? (db
+              .prepare(
+                `SELECT * FROM devices WHERE organization_id = ? AND id IN (${deviceIds
+                  .map(() => '?')
+                  .join(',')})`
+              )
+              .all(req.auth!.orgId, ...deviceIds) as any[])
+          : deviceGroup && deviceGroup !== 'All'
+          ? (db
+              .prepare('SELECT * FROM devices WHERE organization_id = ? AND device_group = ?')
+              .all(req.auth!.orgId, String(deviceGroup)) as any[])
+          : (db
+              .prepare('SELECT * FROM devices WHERE organization_id = ?')
+              .all(req.auth!.orgId) as any[]);
+
+      const now = new Date().toISOString();
+      const queued: any[] = [];
+
+      for (const device of targets) {
+        const resolved = getPlaybookCommandsForPlatform(String(playbookId), device.os_platform);
+        if (!resolved) continue;
+        for (const cmd of resolved.commands) {
+          const validation = parseAndValidateCommand(cmd, device.os_platform);
+          if (validation.ok === false) continue;
+          const cmdId = generateId('CMD');
+          db.prepare(
+            `INSERT INTO device_commands (id, organization_id, device_id, issued_by_user_id, issued_by_name, command, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+          ).run(cmdId, req.auth!.orgId, device.id, req.auth!.sub, req.auth!.name, cmd, now);
+          realtime.sendToDevice(req.auth!.orgId, device.id, 'device:command', {
+            id: cmdId,
+            command: cmd,
+            issuedBy: req.auth!.name,
+          });
+          queued.push({ id: cmdId, deviceId: device.id, hostname: device.hostname, command: cmd });
+        }
+      }
+
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'BATCH_PLAYBOOK_EXECUTED',
+        `${playbookId} across ${targets.length} device(s) (${deviceGroup || 'selected'})`,
+        'Success'
+      );
+
+      res.status(201).json({ targetCount: targets.length, queuedCount: queued.length, queued });
+    }
+  );
 
   app.post(
     '/api/devices/:id/commands',

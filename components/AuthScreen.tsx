@@ -8,15 +8,19 @@ import {
 } from '../services/apiClient';
 
 interface AuthScreenProps {
+  initialMode?: 'login' | 'register';
   onAuthenticated: (session: AuthSession) => void;
   onContinueOffline: () => void;
+  onBackToLanding?: () => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
+  initialMode = 'login',
   onAuthenticated,
   onContinueOffline,
+  onBackToLanding,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [serverUrl, setServerUrl] = useState(getDefaultServerUrl());
   const [organizationName, setOrganizationName] = useState('');
   const [name, setName] = useState('');
@@ -188,6 +192,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </form>
 
         <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-700 text-center space-y-2">
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="block mx-auto text-xs font-semibold text-slate-500 hover:text-brand-primary transition-colors"
+            >
+              Back to product overview
+            </button>
+          )}
           <button
             type="button"
             onClick={onContinueOffline}

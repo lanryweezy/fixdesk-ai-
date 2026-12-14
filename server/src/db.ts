@@ -48,6 +48,8 @@ export function createDatabase(dbPath: string): DatabaseSync {
       logged_in_user TEXT,
       ip_address TEXT,
       agent_version TEXT,
+      device_group TEXT NOT NULL DEFAULT 'General',
+      tags_json TEXT NOT NULL DEFAULT '[]',
       cpu_usage INTEGER NOT NULL DEFAULT 0,
       mem_usage INTEGER NOT NULL DEFAULT 0,
       disk_usage INTEGER NOT NULL DEFAULT 0,

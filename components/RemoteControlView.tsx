@@ -31,10 +31,19 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const [remotePeerUserId, setRemotePeerUserId] = useState<string | undefined>(undefined);
+  const [clipboardDraft, setClipboardDraft] = useState('');
+  const [receivedFiles, setReceivedFiles] = useState<Array<{ name: string; dataUrl: string; from: string }>>([]);
+  const [isVideoRecording, setIsVideoRecording] = useState(false);
+  const [rttMs, setRttMs] = useState<number | null>(null);
+  const [qualityPreset, setQualityPreset] = useState<'low' | 'balanced' | 'hd'>('balanced');
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const videoRecorderRef = useRef<MediaRecorder | null>(null);
+  const videoChunksRef = useRef<Blob[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
@@ -133,8 +142,28 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       });
 
       peer.on('stream', (stream) => {
+        streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
+        }
+      });
+
+      peer.on('data', (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (msg.channel === 'clipboard-sync' && typeof msg.payload?.text === 'string') {
+            navigator.clipboard?.writeText(msg.payload.text).catch(() => {});
+            setClipboardDraft(msg.payload.text);
+            addToast('Synced clipboard from remote device', 'info');
+          } else if (msg.channel === 'file-transfer' && msg.payload?.name && msg.payload?.dataUrl) {
+            setReceivedFiles((prev) => [
+              { name: msg.payload.name, dataUrl: msg.payload.dataUrl, from: 'Remote Machine' },
+              ...prev,
+            ]);
+            addToast(`Received file: ${msg.payload.name}`, 'success');
+          }
+        } catch {
+          // Ignore malformed data frames
         }
       });
 
@@ -264,6 +293,91 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     };
   }, [isConnected, isRecording]);
 
+  useEffect(() => {
+    if (!isConnected) {
+      setRttMs(null);
+      return;
+    }
+    const timer = setInterval(async () => {
+      const pc = (peerRef.current as any)?._pc as RTCPeerConnection | undefined;
+      if (!pc?.getStats) return;
+      try {
+        const stats = await pc.getStats();
+        stats.forEach((report: any) => {
+          if (report.type === 'candidate-pair' && report.state === 'succeeded' && typeof report.currentRoundTripTime === 'number') {
+            setRttMs(Math.round(report.currentRoundTripTime * 1000));
+          }
+        });
+      } catch {
+        // Ignore stats read error
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [isConnected]);
+
+  const handleSendClipboard = async () => {
+    try {
+      const text = clipboardDraft.trim() || (await navigator.clipboard.readText());
+      if (!text) return;
+      sendCommand('clipboard-sync', { text });
+      setClipboardDraft(text);
+      addToast('Clipboard pushed to remote machine', 'success');
+    } catch {
+      addToast('Unable to read clipboard. Paste text in the sync box first.', 'error');
+    }
+  };
+
+  const handleSendFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      addToast('P2P quick transfer supports files up to 10 MB.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = String(reader.result || '');
+      sendCommand('file-transfer', { name: file.name, size: file.size, dataUrl });
+      addToast(`Sent ${file.name} over encrypted P2P channel`, 'success');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleQualityChange = (preset: 'low' | 'balanced' | 'hd') => {
+    setQualityPreset(preset);
+    sendCommand('quality-preset', { preset });
+    addToast(`Requested ${preset.toUpperCase()} stream quality`, 'info');
+  };
+
+  const handleToggleVideoRecording = () => {
+    if (isVideoRecording) {
+      videoRecorderRef.current?.stop();
+      setIsVideoRecording(false);
+      return;
+    }
+    if (!streamRef.current) return;
+    videoChunksRef.current = [];
+    const rec = new MediaRecorder(streamRef.current, { mimeType: 'video/webm' });
+    rec.ondataavailable = (ev) => {
+      if (ev.data.size > 0) videoChunksRef.current.push(ev.data);
+    };
+    rec.onstop = () => {
+      const blob = new Blob(videoChunksRef.current, { type: 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fixdesk-remote-session-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addToast('Session recording saved (.webm)', 'success');
+    };
+    rec.start();
+    videoRecorderRef.current = rec;
+    setIsVideoRecording(true);
+    addToast('Recording remote session video...', 'info');
+  };
+
   const handleSaveSolution = async (solutionData: Omit<Solution, 'id'>) => {
     try {
       const finalSolutionData = {
@@ -298,7 +412,48 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {rttMs !== null && (
+              <span className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-emerald-400 font-mono text-[11px] font-bold">
+                {rttMs} ms RTT
+              </span>
+            )}
+            <select
+              value={qualityPreset}
+              onChange={(e) => handleQualityChange(e.target.value as 'low' | 'balanced' | 'hd')}
+              className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200"
+              title="Adaptive Stream Quality"
+            >
+              <option value="low">Low BW (480p / 15fps)</option>
+              <option value="balanced">Balanced (720p / 30fps)</option>
+              <option value="hd">HD Graphics (1080p / 60fps)</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void handleSendClipboard()}
+              className="px-3 py-2 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold hover:border-brand-primary"
+            >
+              Sync Clipboard
+            </button>
+            <input ref={fileInputRef} type="file" onChange={handleSendFile} className="hidden" />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-3 py-2 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold hover:border-brand-primary"
+            >
+              Send File
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleVideoRecording}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                isVideoRecording
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {isVideoRecording ? 'Stop Video Rec' : 'Record Video'}
+            </button>
             <button
               onClick={() => {
                 if (isRecording) {
@@ -309,7 +464,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   setIsRecording(true);
                 }
               }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
                 isRecording
                   ? 'bg-red-500 text-white shadow-lg'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-red-500'
@@ -320,7 +475,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               ) : (
                 <div className="w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse"></div>
               )}
-              {isRecording ? 'Stop Recording' : 'Record Solution'}
+              {isRecording ? 'Save Playbook' : 'Record Steps'}
             </button>
 
             <button
@@ -335,6 +490,22 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             </button>
           </div>
         </header>
+
+        {receivedFiles.length > 0 && (
+          <div className="px-3 py-2 bg-indigo-50 dark:bg-slate-800 rounded-xl flex items-center gap-3 flex-wrap text-xs">
+            <span className="font-bold text-brand-primary">Received Files:</span>
+            {receivedFiles.map((f, idx) => (
+              <a
+                key={idx}
+                href={f.dataUrl}
+                download={f.name}
+                className="px-2.5 py-1 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 hover:text-brand-primary"
+              >
+                Download {f.name}
+              </a>
+            ))}
+          </div>
+        )}
 
         <div
           ref={viewRef}

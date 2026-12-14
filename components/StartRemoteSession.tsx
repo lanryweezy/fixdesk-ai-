@@ -16,6 +16,9 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   const [answer, setAnswer] = useState('');
   const [isConnected, setIsConnected] = useState(false);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const [screenSources, setScreenSources] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>('');
+  const [receivedFiles, setReceivedFiles] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const [driverStatus, setDriverStatus] = useState<{
     name: string;
     available: boolean;
@@ -24,12 +27,21 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   }>({ name: 'loading', available: false, armed: false, platform: 'unknown' });
   const peerRef = useRef<Peer.Instance | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
 
   useEffect(() => {
     window.electronAPI?.getInputDriverStatus?.().then(setDriverStatus).catch(() => {});
+    window.electronAPI
+      ?.getScreenSources?.({ types: ['screen', 'window'] })
+      .then((sources) => {
+        setScreenSources(sources || []);
+        const primary = sources?.find((s) => s.id.startsWith('screen:')) || sources?.[0];
+        if (primary) setSelectedSourceId(primary.id);
+      })
+      .catch(() => {});
     const offKill = window.electronAPI?.onRemoteKillSwitch?.(() => {
       setDriverStatus((prev) => ({ ...prev, armed: false }));
       addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote mouse/keyboard control disabled.', 'info');
@@ -108,15 +120,21 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     try {
       let stream: MediaStream;
       if (window.electronAPI?.getScreenSources) {
-        const sources = await window.electronAPI.getScreenSources({ types: ['screen'] });
-        const primarySource = sources[0];
-        if (primarySource) {
+        const sources =
+          screenSources.length > 0
+            ? screenSources
+            : await window.electronAPI.getScreenSources({ types: ['screen', 'window'] });
+        const chosen =
+          sources.find((s) => s.id === selectedSourceId) ||
+          sources.find((s) => s.id.startsWith('screen:')) ||
+          sources[0];
+        if (chosen) {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
             video: {
               mandatory: {
                 chromeMediaSource: 'desktop',
-                chromeMediaSourceId: primarySource.id,
+                chromeMediaSourceId: chosen.id,
               },
             } as any,
           });
@@ -160,6 +178,33 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
       peer.on('data', (data) => {
         try {
           const command = JSON.parse(String(data));
+          if (command.channel === 'clipboard-sync' && typeof command.payload?.text === 'string') {
+            navigator.clipboard?.writeText(command.payload.text).catch(() => {});
+            addToast('Technician synced clipboard text', 'info');
+            return;
+          }
+          if (command.channel === 'file-transfer' && command.payload?.name && command.payload?.dataUrl) {
+            setReceivedFiles((prev) => [
+              { name: command.payload.name, dataUrl: command.payload.dataUrl },
+              ...prev,
+            ]);
+            addToast(`Technician sent file: ${command.payload.name}`, 'success');
+            return;
+          }
+          if (command.channel === 'quality-preset') {
+            const track = streamRef.current?.getVideoTracks()?.[0];
+            if (track?.applyConstraints) {
+              const p = command.payload?.preset;
+              const constraints =
+                p === 'low'
+                  ? { width: { max: 854 }, height: { max: 480 }, frameRate: { max: 15 } }
+                  : p === 'hd'
+                  ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 60 } }
+                  : { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } };
+              void track.applyConstraints(constraints).catch(() => {});
+            }
+            return;
+          }
           window.electronAPI?.send(command.channel, command.payload);
         } catch {
           // Ignore malformed control payload
@@ -213,7 +258,26 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
 
       {!isConnected ? (
         <div className="space-y-6">
-          <div>
+          <div className="space-y-3">
+            {screenSources.length > 1 && (
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
+                  Select Display / Window to Share
+                </label>
+                <select
+                  value={selectedSourceId}
+                  onChange={(e) => setSelectedSourceId(e.target.value)}
+                  disabled={Boolean(offer)}
+                  className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {screenSources.map((src) => (
+                    <option key={src.id} value={src.id}>
+                      {src.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               onClick={handleGenerateOffer}
               disabled={Boolean(offer)}
@@ -312,6 +376,71 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
             >
               {driverStatus.armed ? 'Revoke Input Control' : 'Allow Mouse & Keyboard Control'}
             </button>
+          </div>
+          <div className="pt-3 border-t border-emerald-200 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file || !peerRef.current) return;
+                  const reader = new FileReader();
+                  reader.onloadend = () => {
+                    peerRef.current?.send(
+                      JSON.stringify({
+                        channel: 'file-transfer',
+                        payload: { name: file.name, dataUrl: String(reader.result || '') },
+                      })
+                    );
+                    addToast(`Sent ${file.name} to technician`, 'success');
+                  };
+                  reader.readAsDataURL(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-1.5 bg-white text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold hover:bg-emerald-100"
+              >
+                Send File to Technician
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const text = await navigator.clipboard.readText();
+                    if (!text || !peerRef.current) return;
+                    peerRef.current.send(
+                      JSON.stringify({ channel: 'clipboard-sync', payload: { text } })
+                    );
+                    addToast('Clipboard sent to technician', 'success');
+                  } catch {
+                    addToast('Clipboard permission unavailable', 'error');
+                  }
+                }}
+                className="px-3 py-1.5 bg-white text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold hover:bg-emerald-100"
+              >
+                Push Clipboard
+              </button>
+            </div>
+            {receivedFiles.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap text-xs">
+                <span className="font-bold">From IT:</span>
+                {receivedFiles.map((f, i) => (
+                  <a
+                    key={i}
+                    href={f.dataUrl}
+                    download={f.name}
+                    className="underline font-semibold"
+                  >
+                    {f.name}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

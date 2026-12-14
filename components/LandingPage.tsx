@@ -1,0 +1,405 @@
+import React from 'react';
+
+interface LandingPageProps {
+  onOpenAuth: (mode: 'login' | 'register') => void;
+  onContinueOffline: () => void;
+}
+
+const COMPARISON_ROWS = [
+  {
+    feature: 'Autonomous Tier-1 AI resolution (escalates only when needed)',
+    fixdesk: 'Built-in (RAG + playbooks)',
+    anydesk: 'No',
+    rustdesk: 'No',
+    meshAction1: 'Scripting only',
+  },
+  {
+    feature: 'Two-way Teams, Skype & Slack support bot',
+    fixdesk: 'Native webhook endpoints',
+    anydesk: 'No',
+    rustdesk: 'No',
+    meshAction1: 'Alerts only',
+  },
+  {
+    feature: 'Remote control engine & latency',
+    fixdesk: 'WebRTC + Rust enigo sidecar',
+    anydesk: 'Proprietary DeskRT',
+    rustdesk: 'Rust native (AGPL)',
+    meshAction1: 'Web / Agent',
+  },
+  {
+    feature: 'Adaptive bandwidth (480p–1080p), clipboard & P2P file transfer',
+    fixdesk: 'Included',
+    anydesk: 'Paid tiers',
+    rustdesk: 'Included',
+    meshAction1: 'Included',
+  },
+  {
+    feature: 'Explicit user consent + OS Kill Switch (Ctrl+Shift+Esc)',
+    fixdesk: 'Enforced by default',
+    anydesk: 'Optional',
+    rustdesk: 'Optional',
+    meshAction1: 'Optional',
+  },
+  {
+    feature: 'Device grouping, tags & fleet batch playbooks',
+    fixdesk: 'Included',
+    anydesk: 'Enterprise tier',
+    rustdesk: 'Pro tier',
+    meshAction1: 'Included',
+  },
+  {
+    feature: 'Self-hosted Docker / Kubernetes + OIDC SSO + SCIM 2.0',
+    fixdesk: 'Included',
+    anydesk: 'Enterprise quote',
+    rustdesk: 'Pro license',
+    meshAction1: 'MeshCentral / Paid',
+  },
+];
+
+export const LandingPage: React.FC<LandingPageProps> = ({
+  onOpenAuth,
+  onContinueOffline,
+}) => {
+  return (
+    <div className="min-h-screen bg-[#FAF9F7] text-[#111113] font-sans selection:bg-[#111113] selection:text-white">
+      {/* Top Navigation */}
+      <header className="sticky top-0 z-30 bg-[#FAF9F7]/90 backdrop-blur border-b border-[#E6E5E0]">
+        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-6 h-6 bg-[#111113] rounded-sm flex items-center justify-center text-white font-mono text-xs font-bold">
+              F
+            </div>
+            <span className="font-semibold tracking-tight text-base">FixDesk</span>
+            <span className="hidden sm:inline-block ml-1 px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wider border border-[#D4D3CE] text-[#52525B] rounded">
+              v0.3
+            </span>
+          </div>
+
+          <nav className="hidden md:flex items-center gap-7 text-sm text-[#52525B]">
+            <a href="#workflow" className="hover:text-[#111113] transition-colors">
+              How it works
+            </a>
+            <a href="#compare" className="hover:text-[#111113] transition-colors">
+              Compare
+            </a>
+            <a href="#deploy" className="hover:text-[#111113] transition-colors">
+              Deployment
+            </a>
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onOpenAuth('login')}
+              className="px-3.5 py-1.5 text-sm font-medium text-[#3F3F46] hover:text-[#111113] transition-colors"
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('register')}
+              className="px-4 py-2 text-sm font-medium bg-[#111113] text-white rounded-md hover:bg-[#27272A] transition-colors"
+            >
+              Create workspace
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Hero Section */}
+      <section className="border-b border-[#E6E5E0]">
+        <div className="max-w-6xl mx-auto px-6 py-20 lg:py-28 grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 border border-[#DCDCD6] bg-white rounded-full text-xs font-mono text-[#3F3F46]">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+              Autonomous IT Operations + Native Rust Remote Control
+            </div>
+
+            <h1 className="text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-[-0.03em] leading-[1.06] text-[#09090B]">
+              Fix IT tickets autonomously. Escalate to humans only when needed.
+            </h1>
+
+            <p className="text-lg text-[#52525B] leading-relaxed max-w-xl">
+              Employees message FixDesk in Microsoft Teams, Skype, Slack, or the desktop tray.
+              Your organization&apos;s AI checks verified runbooks, executes allowlisted OS
+              diagnostics, and closes Tier-1 tickets automatically—handing off to an IT engineer
+              with live Rust-powered remote desktop only when human intervention is required.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => onOpenAuth('register')}
+                className="px-5 py-2.5 bg-[#111113] text-white text-sm font-medium rounded-md hover:bg-[#27272A] transition-colors"
+              >
+                Start organization workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAuth('login')}
+                className="px-5 py-2.5 bg-white border border-[#D4D3CE] text-[#111113] text-sm font-medium rounded-md hover:border-[#111113] transition-colors"
+              >
+                Sign in to console
+              </button>
+              <button
+                type="button"
+                onClick={onContinueOffline}
+                className="px-3 py-2.5 text-xs font-mono text-[#52525B] hover:text-[#111113] underline underline-offset-4"
+              >
+                Open standalone local mode
+              </button>
+            </div>
+
+            <div className="pt-6 grid grid-cols-3 gap-6 border-t border-[#E6E5E0] max-w-lg">
+              <div>
+                <p className="font-mono text-xs text-[#71717A] uppercase">Endpoint footprint</p>
+                <p className="text-sm font-semibold mt-1">Rust enigo sidecar</p>
+              </div>
+              <div>
+                <p className="font-mono text-xs text-[#71717A] uppercase">Chat channels</p>
+                <p className="text-sm font-semibold mt-1">Teams, Skype, Slack</p>
+              </div>
+              <div>
+                <p className="font-mono text-xs text-[#71717A] uppercase">Hosting</p>
+                <p className="text-sm font-semibold mt-1">Cloud or self-host</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Technical Architecture Trace */}
+          <div className="lg:col-span-5">
+            <div className="bg-white border border-[#DFDFDA] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[#ECECE7] bg-[#F5F4F0] flex items-center justify-between">
+                <span className="font-mono text-[11px] text-[#52525B]">
+                  pipeline / autonomous-tier1-resolution
+                </span>
+                <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                  ACTIVE
+                </span>
+              </div>
+              <div className="p-5 font-mono text-xs space-y-4 text-[#27272A]">
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-[#71717A]">
+                    01. Inbound (Teams / Skype / Slack / Tray)
+                  </div>
+                  <div className="p-2.5 bg-[#FAF9F7] border border-[#ECECE7] rounded">
+                    &quot;WireGuard VPN drops every 5 mins on ACME-WIN-14&quot;
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-[#71717A]">
+                    02. Org RAG + Safe OS Playbook (pb-net-diag)
+                  </div>
+                  <div className="p-2.5 bg-[#111113] text-[#E4E4E7] rounded space-y-1 text-[11px]">
+                    <div>$ ipconfig /all &rarr; DNS stale (10.0.1.x redacted)</div>
+                    <div>$ nslookup internal.acme &rarr; timeout</div>
+                    <div className="text-emerald-400">
+                      KB Match SOL-84A2 (score 0.89): Reset adapter DNS
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="p-3 border border-emerald-200 bg-emerald-50/50 rounded">
+                    <div className="text-[10px] font-bold text-emerald-800 uppercase">
+                      Confidence &ge; 0.72
+                    </div>
+                    <div className="text-[11px] text-[#27272A] mt-1">
+                      AI resolves &amp; replies directly in employee chat.
+                    </div>
+                  </div>
+                  <div className="p-3 border border-amber-200 bg-amber-50/50 rounded">
+                    <div className="text-[10px] font-bold text-amber-800 uppercase">
+                      Cannot Fix / Hardware
+                    </div>
+                    <div className="text-[11px] text-[#27272A] mt-1">
+                      Routes to least-loaded engineer + 1-click WebRTC remote.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Core Pillars */}
+      <section id="workflow" className="border-b border-[#E6E5E0]">
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="max-w-2xl mb-14">
+            <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+              Architecture
+            </p>
+            <h2 className="text-3xl font-semibold tracking-tight mt-2">
+              Built for real IT queues, not demo chatbots.
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 border-t border-l border-[#E6E5E0]">
+            <div className="p-8 border-r border-b border-[#E6E5E0] bg-white">
+              <p className="font-mono text-xs text-[#71717A]">01 / FIX FIRST</p>
+              <h3 className="text-lg font-semibold mt-3">
+                Autonomous Tier-1 with hard guardrails
+              </h3>
+              <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
+                Every ticket runs against your organization&apos;s vector-indexed Knowledge Base
+                and allowlisted OS diagnostic playbooks. Shell metacharacters are rejected,
+                PII is scrubbed before prompts leave the server, and low-confidence or hardware
+                cases escalate straight to the least-loaded engineer.
+              </p>
+            </div>
+
+            <div className="p-8 border-r border-b border-[#E6E5E0] bg-white">
+              <p className="font-mono text-xs text-[#71717A]">02 / CHATOPS</p>
+              <h3 className="text-lg font-semibold mt-3">
+                Two-way Skype, Microsoft Teams &amp; Slack
+              </h3>
+              <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
+                Employees stay in Microsoft Teams, Skype, or Slack. FixDesk maintains threaded
+                ticket state automatically—resolving routine issues in chat and pinging IT
+                channels with full diagnostic transcripts when escalating to a human.
+              </p>
+            </div>
+
+            <div className="p-8 border-r border-b border-[#E6E5E0] bg-white">
+              <p className="font-mono text-xs text-[#71717A]">03 / REMOTE &amp; FLEET</p>
+              <h3 className="text-lg font-semibold mt-3">
+                Rust-backed remote desktop &amp; fleet control
+              </h3>
+              <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
+                Encrypted WebRTC with STUN/TURN traversal, adaptive 480p–1080p quality,
+                multi-monitor switching, clipboard sync, P2P file transfer, session video
+                recording, explicit user consent, and an instant Ctrl+Shift+Esc kill switch.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Honest Comparison Table */}
+      <section id="compare" className="border-b border-[#E6E5E0] bg-white">
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="max-w-2xl mb-10">
+            <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+              Comparison
+            </p>
+            <h2 className="text-3xl font-semibold tracking-tight mt-2">
+              Remote access, endpoint management, and AI triage in one stack.
+            </h2>
+            <p className="text-sm text-[#52525B] mt-2">
+              Instead of stitching together a ticketing tool, a remote viewer, and a separate RMM
+              scripting tool, FixDesk unifies them around an AI-first resolution loop.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto border border-[#E6E5E0] rounded-lg">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-[#FAF9F7] border-b border-[#E6E5E0] font-mono text-[11px] uppercase tracking-wider text-[#52525B]">
+                  <th className="py-3.5 px-4">Capability</th>
+                  <th className="py-3.5 px-4 text-[#09090B] bg-[#F2F1EC]">FixDesk AI</th>
+                  <th className="py-3.5 px-4">AnyDesk / TeamViewer</th>
+                  <th className="py-3.5 px-4">RustDesk / VNC</th>
+                  <th className="py-3.5 px-4">MeshCentral / Action1</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ECECE7]">
+                {COMPARISON_ROWS.map((row) => (
+                  <tr key={row.feature} className="hover:bg-[#FAF9F7]/60">
+                    <td className="py-3.5 px-4 font-medium text-[#111113]">{row.feature}</td>
+                    <td className="py-3.5 px-4 font-semibold text-[#09090B] bg-[#F8F7F4]">
+                      {row.fixdesk}
+                    </td>
+                    <td className="py-3.5 px-4 text-[#52525B]">{row.anydesk}</td>
+                    <td className="py-3.5 px-4 text-[#52525B]">{row.rustdesk}</td>
+                    <td className="py-3.5 px-4 text-[#52525B]">{row.meshAction1}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* Deployment Section */}
+      <section id="deploy" className="border-b border-[#E6E5E0]">
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+            <div>
+              <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                Deployment
+              </p>
+              <h2 className="text-3xl font-semibold tracking-tight mt-2">
+                5-minute SMB launch or air-gapped Enterprise fleet.
+              </h2>
+              <p className="text-sm text-[#52525B] mt-3 leading-relaxed">
+                Run multi-tenant on a single container with built-in SQLite + Coturn TURN relay,
+                scale horizontally with PostgreSQL + pgvector and Kubernetes, and enroll laptops
+                silently via Microsoft Intune, GPO, Jamf, or Kandji.
+              </p>
+              <ul className="mt-6 space-y-2.5 text-sm text-[#27272A]">
+                <li className="flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#111113]" />
+                  OIDC PKCE SSO (Microsoft Entra ID, Okta, Google Workspace)
+                </li>
+                <li className="flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#111113]" />
+                  SCIM 2.0 automatic employee provisioning and deprovisioning
+                </li>
+                <li className="flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#111113]" />
+                  Native Jira Service Management, ServiceNow, Slack, Teams, and Skype hooks
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-4">
+              <div className="bg-[#111113] text-[#F4F4F5] rounded-lg p-5 font-mono text-xs space-y-2">
+                <div className="text-[#A1A1AA]"># Self-host server + Web Admin Portal + TURN relay</div>
+                <div>docker compose --profile turn up -d</div>
+                <div className="pt-3 text-[#A1A1AA]"># Zero-touch Windows fleet enrollment (Intune / GPO)</div>
+                <div className="break-all">
+                  .\deploy\install-windows.ps1 -ServerUrl &quot;https://support.acme.com&quot; -EnrollmentToken &quot;fxenroll_...&quot;
+                </div>
+                <div className="pt-3 text-[#A1A1AA]"># Zero-touch macOS fleet enrollment (Jamf / Kandji)</div>
+                <div className="break-all">
+                  sudo ./deploy/install-macos.sh &quot;https://support.acme.com&quot; &quot;fxenroll_...&quot;
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Footer CTA */}
+      <footer className="py-16">
+        <div className="max-w-6xl mx-auto px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+          <div>
+            <p className="text-lg font-semibold tracking-tight">Ready to deploy FixDesk?</p>
+            <p className="text-sm text-[#52525B] mt-1">
+              Create your organization workspace or sign in to an existing server.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onOpenAuth('login')}
+              className="px-4 py-2 text-sm font-medium border border-[#D4D3CE] bg-white rounded-md hover:border-[#111113] transition-colors"
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('register')}
+              className="px-5 py-2 text-sm font-medium bg-[#111113] text-white rounded-md hover:bg-[#27272A] transition-colors"
+            >
+              Create workspace
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};

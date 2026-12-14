@@ -59,6 +59,18 @@ export const BUILTIN_PLAYBOOKS: RemediationPlaybook[] = [
       linux: ['nslookup cloudflare.com', 'ping -c 4 8.8.8.8'],
     },
   },
+  {
+    id: 'pb-patch-audit',
+    name: 'OS Build & Patch Inventory Audit',
+    category: 'System',
+    description: 'Collects OS build version, installed hotfix summary, and host identity for patch compliance.',
+    risk: 'low',
+    commandsByPlatform: {
+      win32: ['systeminfo'],
+      darwin: ['sw_vers', 'uptime'],
+      linux: ['uname -a', 'uptime', 'df -h'],
+    },
+  },
 ];
 
 export function getPlaybookCommandsForPlatform(

@@ -186,14 +186,20 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
               </button>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
               <p className="font-bold text-slate-700 dark:text-slate-200">
-                Inbound Webhook URL (Email-to-Ticket / Slack / Teams / Zapier)
+                Two-Way Chat Bots (Microsoft Teams / Skype / Slack) &amp; Inbound Ticket Webhook
               </p>
-              <code className="block mt-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
-                POST {webhookUrl}
+              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+                Teams / Skype Bot: POST {apiClient.getServerUrl()}/api/bots/microsoft/messages
               </code>
-              <p className="text-slate-500 mt-1">
+              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+                Slack Events Bot: POST {apiClient.getServerUrl()}/api/bots/slack/events
+              </code>
+              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+                Inbound Webhook: POST {webhookUrl}
+              </code>
+              <p className="text-slate-500">
                 Header: <code className="font-mono">X-FixDesk-Webhook-Secret: {organization.webhookSecret || 'Hidden'}</code>
               </p>
             </div>

@@ -46,6 +46,8 @@ export interface ManagedDevice {
   loggedInUser?: string;
   ipAddress?: string;
   agentVersion?: string;
+  deviceGroup?: string;
+  tags?: string[];
   cpuUsage: number;
   memUsage: number;
   diskUsage: number;
@@ -387,6 +389,24 @@ export class FixDeskApiClient {
   runPlaybook(deviceId: string, playbookId: string) {
     return this.request<{ playbook: string; queued: DeviceCommandRecord[] }>(
       `/api/devices/${encodeURIComponent(deviceId)}/playbooks/${encodeURIComponent(playbookId)}/run`,
+      { method: 'POST' }
+    );
+  }
+  updateDeviceMeta(deviceId: string, payload: { deviceGroup?: string; tags?: string[] }) {
+    return this.request<{ id: string; deviceGroup: string; tags: string[] }>(
+      `/api/devices/${encodeURIComponent(deviceId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    );
+  }
+  runBatchPlaybook(payload: { playbookId: string; deviceGroup?: string; deviceIds?: string[] }) {
+    return this.request<{ targetCount: number; queuedCount: number; queued: any[] }>(
+      '/api/devices/batch-playbook',
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  }
+  autoResolveTicket(ticketId: string) {
+    return this.request<{ ticket: Ticket; outcome: any; assignedTechnician: string | null }>(
+      `/api/tickets/${encodeURIComponent(ticketId)}/auto-resolve`,
       { method: 'POST' }
     );
   }

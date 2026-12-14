@@ -380,5 +380,100 @@ describe('FixDesk Multi-Tenant Server End-to-End Integration', () => {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
     });
+
+    // 14. Autonomous Tier-1 AI Resolution vs. Human Escalation
+    const autoFixTicket = await api('/api/tickets', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+      body: JSON.stringify({
+        title: 'WireGuard VPN tunnel drops on Windows 11',
+        description: 'My corporate WireGuard VPN tunnel drops on Windows 11 after sleeping.',
+      }),
+    });
+    expect(autoFixTicket.status).toBe(201);
+
+    const resolveAttempt = await api(`/api/tickets/${autoFixTicket.body.id}/auto-resolve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+    });
+    expect(resolveAttempt.status).toBe(200);
+    expect(resolveAttempt.body.outcome.resolved).toBe(true);
+    expect(resolveAttempt.body.outcome.escalatedToHuman).toBe(false);
+    expect(resolveAttempt.body.ticket.status).toBe('AI Resolved');
+
+    const hardwareTicket = await api('/api/tickets', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+      body: JSON.stringify({
+        title: 'Cracked laptop screen',
+        description: 'Dropped laptop and have a cracked screen that needs physical replacement.',
+      }),
+    });
+    const escalateAttempt = await api(`/api/tickets/${hardwareTicket.body.id}/auto-resolve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${empToken}` },
+    });
+    expect(escalateAttempt.status).toBe(200);
+    expect(escalateAttempt.body.outcome.resolved).toBe(false);
+    expect(escalateAttempt.body.outcome.escalatedToHuman).toBe(true);
+    expect(escalateAttempt.body.ticket.status).toBe('Needs Attention');
+    expect(escalateAttempt.body.assignedTechnician).toBe('Alice Admin');
+
+    // 15. Two-Way Skype / Teams Bot & Slack Bot (fix-first, escalate on follow-up)
+    const skypeTurn1 = await api('/api/bots/microsoft/messages', {
+      method: 'POST',
+      headers: { 'X-FixDesk-Webhook-Secret': webhookSecret },
+      body: JSON.stringify({
+        type: 'message',
+        channelId: 'skype',
+        conversation: { id: 'skype-thread-99' },
+        from: { name: 'Sam Sales' },
+        text: 'Corporate WireGuard VPN tunnel drops on Windows 11',
+      }),
+    });
+    expect(skypeTurn1.status).toBe(200);
+    expect(skypeTurn1.body.escalatedToHuman).toBe(false);
+    expect(skypeTurn1.body.text).toContain('AI Resolved');
+
+    const skypeTurn2 = await api('/api/bots/microsoft/messages', {
+      method: 'POST',
+      headers: { 'X-FixDesk-Webhook-Secret': webhookSecret },
+      body: JSON.stringify({
+        type: 'message',
+        channelId: 'skype',
+        conversation: { id: 'skype-thread-99' },
+        from: { name: 'Sam Sales' },
+        text: 'That did not work, still not working please escalate to human',
+      }),
+    });
+    expect(skypeTurn2.status).toBe(200);
+    expect(skypeTurn2.body.ticketId).toBe(skypeTurn1.body.ticketId);
+    expect(skypeTurn2.body.escalatedToHuman).toBe(true);
+    expect(skypeTurn2.body.assignedTechnician).toBe('Alice Admin');
+
+    const slackChallenge = await api('/api/bots/slack/events', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'url_verification', challenge: 'slack-ok-123' }),
+    });
+    expect(slackChallenge.status).toBe(200);
+    expect(slackChallenge.body.challenge).toBe('slack-ok-123');
+
+    // 16. Device Grouping & Fleet Batch Playbook (Action1 / MeshCentral style)
+    const groupRes = await api(`/api/devices/${deviceId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ deviceGroup: 'Finance', tags: ['win11', 'hq'] }),
+    });
+    expect(groupRes.status).toBe(200);
+    expect(groupRes.body.deviceGroup).toBe('Finance');
+
+    const batchRes = await api('/api/devices/batch-playbook', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ playbookId: 'pb-patch-audit', deviceGroup: 'Finance' }),
+    });
+    expect(batchRes.status).toBe(201);
+    expect(batchRes.body.targetCount).toBe(1);
+    expect(batchRes.body.queuedCount).toBe(1);
   });
 });

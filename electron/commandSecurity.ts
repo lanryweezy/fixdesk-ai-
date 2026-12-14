@@ -36,6 +36,7 @@ const PLATFORM_ALLOWLIST: Record<string, string[]> = {
     'ps',
     'nslookup',
     'scutil',
+    'sw_vers',
   ],
   linux: [
     'ping',
@@ -50,6 +51,7 @@ const PLATFORM_ALLOWLIST: Record<string, string[]> = {
     'free',
     'ps',
     'nslookup',
+    'uname',
     'systemctl',
     'journalctl',
   ],
