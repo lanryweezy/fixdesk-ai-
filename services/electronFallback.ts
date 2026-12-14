@@ -219,6 +219,22 @@ export function installBrowserElectronFallback(): void {
     enrollAgent: async () => {
       throw new Error('Device enrollment is only available inside the FixDesk desktop agent.');
     },
+    getInputDriverStatus: async () => ({
+      name: 'browser-view-only',
+      available: false,
+      armed: false,
+      platform: 'browser',
+    }),
+    setRemoteControlArmed: async () => ({
+      name: 'browser-view-only',
+      available: false,
+      armed: false,
+      platform: 'browser',
+    }),
+    executeInputAction: async () => ({
+      ok: false,
+      error: 'Native input control requires the FixDesk Electron desktop agent.',
+    }),
 
     aiChat: async () => 'AI features require running the FixDesk Electron desktop app with a configured Gemini API key.',
     categorizeAndPrioritize: async () => ({
@@ -259,6 +275,7 @@ export function installBrowserElectronFallback(): void {
 
     onAIOpsNotification: () => () => {},
     onNavigate: () => () => {},
+    onRemoteKillSwitch: () => () => {},
   };
 
   window.electronAPI = fallbackApi;

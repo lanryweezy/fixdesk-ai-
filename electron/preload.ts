@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 const validSendChannels = [
+  'robot-input-action',
   'robot-mouse-move',
   'robot-mouse-click',
   'robot-key-tap',
@@ -48,6 +49,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAgentStatus: () => ipcRenderer.invoke('agent-get-status'),
   enrollAgent: (serverUrl: string, enrollmentToken: string) =>
     ipcRenderer.invoke('agent-enroll', { serverUrl, enrollmentToken }),
+  getInputDriverStatus: () => ipcRenderer.invoke('input-get-status'),
+  setRemoteControlArmed: (armed: boolean) => ipcRenderer.invoke('input-set-armed', armed),
+  executeInputAction: (action: any) => ipcRenderer.invoke('input-execute', action),
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) =>
@@ -82,6 +86,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event: Electron.IpcRendererEvent, page: string) => callback(page);
     ipcRenderer.on('navigate-to', listener);
     return () => ipcRenderer.removeListener('navigate-to', listener);
+  },
+  onRemoteKillSwitch: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('remote-kill-switch', listener);
+    return () => ipcRenderer.removeListener('remote-kill-switch', listener);
   },
 
   // Remote control input actions

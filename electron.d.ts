@@ -71,6 +71,20 @@ export interface ElectronApi {
     deviceId?: string;
     organizationName?: string;
   }>;
+  getInputDriverStatus?: () => Promise<{
+    name: string;
+    available: boolean;
+    armed: boolean;
+    binaryPath?: string;
+    platform: string;
+  }>;
+  setRemoteControlArmed?: (armed: boolean) => Promise<{
+    name: string;
+    available: boolean;
+    armed: boolean;
+    platform: string;
+  }>;
+  executeInputAction?: (action: any) => Promise<{ ok: boolean; error?: string }>;
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) => Promise<string>;
@@ -96,6 +110,7 @@ export interface ElectronApi {
   // Event Listeners (return unsubscribe function)
   onAIOpsNotification: (callback: (data: { title: string; message: string }) => void) => () => void;
   onNavigate: (callback: (page: string) => void) => () => void;
+  onRemoteKillSwitch?: (callback: () => void) => () => void;
 }
 
 declare global {

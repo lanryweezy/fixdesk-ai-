@@ -16,11 +16,29 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   const [answer, setAnswer] = useState('');
   const [isConnected, setIsConnected] = useState(false);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const [driverStatus, setDriverStatus] = useState<{
+    name: string;
+    available: boolean;
+    armed: boolean;
+    platform: string;
+  }>({ name: 'loading', available: false, armed: false, platform: 'unknown' });
   const peerRef = useRef<Peer.Instance | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
+
+  useEffect(() => {
+    window.electronAPI?.getInputDriverStatus?.().then(setDriverStatus).catch(() => {});
+    const offKill = window.electronAPI?.onRemoteKillSwitch?.(() => {
+      setDriverStatus((prev) => ({ ...prev, armed: false }));
+      addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote mouse/keyboard control disabled.', 'info');
+    });
+    return () => {
+      if (typeof offKill === 'function') offKill();
+      void window.electronAPI?.setRemoteControlArmed?.(false);
+    };
+  }, [addToast]);
 
   useEffect(() => {
     if (!apiClient) return;
@@ -63,6 +81,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   }, [isCloudMode, ticketId, offer, isConnected, answer]);
 
   const handleStopSession = () => {
+    void window.electronAPI?.setRemoteControlArmed?.(false).then(setDriverStatus);
     apiClient?.sendRealtime('remote:end', {});
     peerRef.current?.destroy();
     peerRef.current = null;
@@ -71,6 +90,18 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     setIsConnected(false);
     setOffer('');
     setAnswer('');
+  };
+
+  const handleToggleRemoteControl = async () => {
+    if (!window.electronAPI?.setRemoteControlArmed) return;
+    const next = await window.electronAPI.setRemoteControlArmed(!driverStatus.armed);
+    setDriverStatus(next);
+    addToast(
+      next.armed
+        ? 'Technician mouse/keyboard control enabled (press Ctrl+Shift+Esc anytime to revoke).'
+        : 'Remote control disarmed (view-only mode).',
+      'info'
+    );
   };
 
   const handleGenerateOffer = async () => {
@@ -242,20 +273,46 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
           )}
         </div>
       ) : (
-        <div className="p-6 bg-emerald-50 border-2 border-emerald-500 text-emerald-800 rounded-2xl flex items-center justify-between">
-          <div>
-            <h2 className="font-bold text-lg">Screen Share Active</h2>
-            <p className="text-sm">
-              An IT technician is viewing your screen. Click Stop anytime to end immediately.
-            </p>
+        <div className="p-6 bg-emerald-50 border-2 border-emerald-500 text-emerald-800 rounded-2xl space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-bold text-lg">Screen Share Active</h2>
+              <p className="text-sm">
+                An IT technician is viewing your screen. Press <code className="font-mono font-bold">Ctrl+Shift+Esc</code> or click Stop anytime to revoke control immediately.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleStopSession}
+              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm shrink-0"
+            >
+              Stop Sharing (Kill Switch)
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleStopSession}
-            className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm"
-          >
-            Stop Sharing (Kill Switch)
-          </button>
+          <div className="pt-3 border-t border-emerald-200 flex items-center justify-between gap-4">
+            <div className="text-xs">
+              <p className="font-bold">
+                Input Driver: {driverStatus.name} ({driverStatus.available ? 'Ready' : 'View-Only'})
+              </p>
+              <p className="text-emerald-700">
+                {driverStatus.armed
+                  ? 'Mouse and keyboard control is ARMED for the connected technician.'
+                  : 'Currently view-only. Toggle to grant mouse/keyboard input control.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!driverStatus.available}
+              onClick={() => void handleToggleRemoteControl()}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-50 ${
+                driverStatus.armed
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+              }`}
+            >
+              {driverStatus.armed ? 'Revoke Input Control' : 'Allow Mouse & Keyboard Control'}
+            </button>
+          </div>
         </div>
       )}
     </div>

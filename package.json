@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build:electron": "node scripts/build-electron.mjs",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
     "build:server": "node scripts/build-server.mjs",
     "server": "npm run build:server && node dist-server/index.cjs",
     "electron:dev": "node scripts/dev-electron.mjs",
@@ -26,6 +27,13 @@
       "dist-electron/",
       "assets/",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-electron/bin",
+        "to": "bin",
+        "filter": ["**/*"]
+      }
     ],
     "directories": {
       "output": "release"

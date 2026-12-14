@@ -9,6 +9,7 @@ import {
   dialog,
   safeStorage,
   Notification,
+  globalShortcut,
 } from 'electron';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -463,6 +464,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   if (monitoringInterval) clearInterval(monitoringInterval);
   if (schedulerInterval) clearInterval(schedulerInterval);
+  globalShortcut.unregisterAll();
+  inputDriver.dispose();
   agentSync.stop();
 });
 
@@ -1502,9 +1505,26 @@ ipcMain.handle(
   }
 );
 
-const inputDriver = createInputDriver();
+const inputDriver = createInputDriver(__dirname);
 
-// --- Remote Input Handlers (pluggable OS input driver; safe view-only default) ---
+// --- Remote Input Handlers (Rust enigo persistent daemon with explicit consent arming) ---
+
+ipcMain.handle('input-get-status', () => inputDriver.getStatus());
+
+ipcMain.handle('input-set-armed', (_event, armed: boolean) => {
+  inputDriver.setArmed(Boolean(armed));
+  return inputDriver.getStatus();
+});
+
+ipcMain.handle('input-execute', async (_event, action: any) => {
+  return inputDriver.execute(action);
+});
+
+ipcMain.on('robot-input-action', (_event, action) => {
+  if (action && typeof action.type === 'string') {
+    void inputDriver.execute(action);
+  }
+});
 
 ipcMain.on('robot-mouse-move', (_event, coords) => {
   if (coords && typeof coords.x === 'number' && typeof coords.y === 'number') {
@@ -1512,13 +1532,24 @@ ipcMain.on('robot-mouse-move', (_event, coords) => {
   }
 });
 
-ipcMain.on('robot-mouse-click', () => {
-  void inputDriver.execute({ type: 'click' });
+ipcMain.on('robot-mouse-click', (_event, payload) => {
+  void inputDriver.execute({
+    type: payload?.button === 'right' ? 'right_click' : 'click',
+    x: payload?.x,
+    y: payload?.y,
+    button: payload?.button,
+  });
 });
 
-ipcMain.on('robot-key-tap', (_event, key) => {
-  if (typeof key === 'string') {
-    void inputDriver.execute({ type: 'key', key });
+ipcMain.on('robot-key-tap', (_event, payload) => {
+  if (typeof payload === 'string') {
+    void inputDriver.execute({ type: 'key', key: payload });
+  } else if (payload && typeof payload.key === 'string') {
+    void inputDriver.execute({
+      type: 'key',
+      key: payload.key,
+      modifiers: Array.isArray(payload.modifiers) ? payload.modifiers : undefined,
+    });
   }
 });
 
@@ -1526,4 +1557,14 @@ app.whenReady().then(initDatabase).then(() => {
   createWindow();
   createTray();
   startMonitoring();
+
+  // Global OS Kill Switch: Ctrl+Shift+Escape immediately disarms remote mouse/keyboard input
+  try {
+    globalShortcut.register('CommandOrControl+Shift+Escape', () => {
+      inputDriver.setArmed(false);
+      win?.webContents.send('remote-kill-switch');
+    });
+  } catch (err) {
+    console.warn('[InputDriver] Could not register global kill-switch shortcut:', err);
+  }
 });

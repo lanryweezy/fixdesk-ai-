@@ -179,27 +179,87 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     const view = viewRef.current;
     if (!view || !isConnected) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    let lastMoveSent = 0;
+
+    const getNormalizedCoords = (e: MouseEvent) => {
       const { left, top, width, height } = view.getBoundingClientRect();
-      sendCommand('robot-mouse-move', {
-        x: (e.clientX - left) / width,
-        y: (e.clientY - top) / height,
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - left) / width)),
+        y: Math.max(0, Math.min(1, (e.clientY - top) / height)),
+      };
+    };
+
+    const buttonName = (btn: number): 'left' | 'right' | 'middle' =>
+      btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left';
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const now = performance.now();
+      if (now - lastMoveSent < 16) return; // ~60Hz throttle
+      lastMoveSent = now;
+      const coords = getNormalizedCoords(e);
+      sendCommand('robot-input-action', { type: 'move', ...coords });
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      e.preventDefault();
+      view.focus();
+      const coords = getNormalizedCoords(e);
+      sendCommand('robot-input-action', {
+        type: 'mouse_down',
+        button: buttonName(e.button),
+        ...coords,
       });
     };
 
-    const handleClick = () => sendCommand('robot-mouse-click', null);
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleMouseUp = (e: MouseEvent) => {
       e.preventDefault();
-      sendCommand('robot-key-tap', e.key);
+      const coords = getNormalizedCoords(e);
+      sendCommand('robot-input-action', {
+        type: 'mouse_up',
+        button: buttonName(e.button),
+        ...coords,
+      });
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const deltaY = Math.sign(e.deltaY) * Math.max(1, Math.round(Math.abs(e.deltaY) / 40));
+      const deltaX = Math.sign(e.deltaX) * Math.max(0, Math.round(Math.abs(e.deltaX) / 40));
+      sendCommand('robot-input-action', { type: 'scroll', deltaX, deltaY });
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      e.preventDefault();
+      const modifiers: Array<'ctrl' | 'shift' | 'alt' | 'meta'> = [];
+      if (e.ctrlKey) modifiers.push('ctrl');
+      if (e.shiftKey) modifiers.push('shift');
+      if (e.altKey) modifiers.push('alt');
+      if (e.metaKey) modifiers.push('meta');
+      sendCommand('robot-input-action', {
+        type: 'key',
+        key: e.key,
+        modifiers: modifiers.length > 0 ? modifiers : undefined,
+      });
     };
 
     view.addEventListener('mousemove', handleMouseMove);
-    view.addEventListener('click', handleClick);
+    view.addEventListener('mousedown', handleMouseDown);
+    view.addEventListener('mouseup', handleMouseUp);
+    view.addEventListener('contextmenu', handleContextMenu);
+    view.addEventListener('wheel', handleWheel, { passive: false });
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       view.removeEventListener('mousemove', handleMouseMove);
-      view.removeEventListener('click', handleClick);
+      view.removeEventListener('mousedown', handleMouseDown);
+      view.removeEventListener('mouseup', handleMouseUp);
+      view.removeEventListener('contextmenu', handleContextMenu);
+      view.removeEventListener('wheel', handleWheel);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isConnected, isRecording]);

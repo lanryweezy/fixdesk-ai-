@@ -14,6 +14,7 @@ dist-server
 dist-ssr
 data
 release
+sidecars/*/target
 *.local
 
 # Environment variables
