@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from './common/Card';
-import { UserGroupIcon, PlusIcon, ShieldCheckIcon } from './icons/Icons';
+import { PlusIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import type {
   FixDeskApiClient,
@@ -81,26 +81,31 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
   return (
     <div className="space-y-6">
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <UserGroupIcon className="w-5 h-5 text-brand-primary" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">
-            Team Members &amp; Role-Based Access ({organization.name})
-          </h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] flex items-center justify-between">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Team &amp; Access ({organization.name})
+          </h2>
+          <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
+            {members.length} members
+          </span>
         </div>
-        <div className="p-6 space-y-6">
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+
+        <div className="p-5 space-y-5">
+          <div className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
             {members.map((m) => (
-              <div key={m.id} className="py-3 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-brand-primary/10 text-brand-primary font-bold text-xs flex items-center justify-center">
+              <div key={m.id} className="py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-7 h-7 rounded bg-[#F4F3EF] dark:bg-[#1E1E22] border border-[#E6E5E0] dark:border-[#2E2E35] text-[#111113] dark:text-[#F4F4F5] font-mono text-[11px] font-medium flex items-center justify-center shrink-0">
                     {m.avatar}
                   </div>
-                  <div>
-                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">{m.name}</p>
-                    <p className="text-xs text-slate-500">{m.email}</p>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#111113] dark:text-[#F4F4F5] truncate">
+                      {m.name}
+                    </p>
+                    <p className="text-[11px] text-[#71717A] truncate">{m.email}</p>
                   </div>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                <span className="px-2 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono uppercase text-[#52525B] dark:text-[#A1A1AA]">
                   {m.role.replace('_', ' ')}
                 </span>
               </div>
@@ -110,7 +115,7 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
           {isOrgAdmin && (
             <form
               onSubmit={handleAddMember}
-              className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-5 gap-3"
+              className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] grid grid-cols-1 md:grid-cols-5 gap-2"
             >
               <input
                 type="text"
@@ -118,7 +123,7 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
                 placeholder="Full name"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               />
               <input
                 type="email"
@@ -126,7 +131,7 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
                 placeholder="Email"
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
-                className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               />
               <input
                 type="password"
@@ -135,12 +140,12 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
                 placeholder="Temp password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               />
               <select
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value as ServerUserRole)}
-                className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-semibold"
+                className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               >
                 <option value="end_user">End User</option>
                 <option value="technician">IT Technician</option>
@@ -149,10 +154,10 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
               <button
                 type="submit"
                 disabled={isAdding}
-                className="flex items-center justify-center gap-1 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90 disabled:opacity-40"
               >
-                <PlusIcon className="w-4 h-4" />
-                Add User
+                <PlusIcon className="w-3.5 h-3.5" />
+                Add user
               </button>
             </form>
           )}
@@ -161,46 +166,49 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
 
       {isOrgAdmin && (
         <Card className="p-0 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-            <ShieldCheckIcon className="w-5 h-5 text-emerald-500" />
-            <h3 className="font-bold text-slate-800 dark:text-slate-100">
-              Fleet Enrollment &amp; Inbound Ticket Webhook
-            </h3>
+          <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+            <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+              Fleet Enrollment &amp; Chat Bot Endpoints
+            </h2>
           </div>
-          <div className="p-6 space-y-4 text-xs">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-              <div>
-                <p className="font-bold text-slate-700 dark:text-slate-200">
-                  Device Enrollment Token (MDM / GPO / Intune / Jamf)
+
+          <div className="p-5 space-y-4 text-xs">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-medium text-[#111113] dark:text-[#F4F4F5]">
+                  Device Enrollment Token
                 </p>
-                <code className="block mt-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px]">
+                <code className="block mt-1 px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] break-all">
                   {organization.enrollmentToken || 'Hidden'}
                 </code>
               </div>
               <button
                 type="button"
-                onClick={handleRotateToken}
-                className="px-3 py-1.5 bg-slate-800 text-white font-bold rounded-lg hover:bg-slate-700 self-start md:self-center"
+                onClick={() => void handleRotateToken()}
+                className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24] shrink-0 self-start md:self-center"
               >
-                Rotate Token
+                Rotate token
               </button>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
-              <p className="font-bold text-slate-700 dark:text-slate-200">
-                Two-Way Chat Bots (Microsoft Teams / Skype / Slack) &amp; Inbound Ticket Webhook
+            <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-2">
+              <p className="font-medium text-[#111113] dark:text-[#F4F4F5]">
+                Two-Way Chat Bots &amp; Inbound Ticket Webhook
               </p>
-              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+              <code className="block px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] break-all">
                 Teams / Skype Bot: POST {apiClient.getServerUrl()}/api/bots/microsoft/messages
               </code>
-              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+              <code className="block px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] break-all">
                 Slack Events Bot: POST {apiClient.getServerUrl()}/api/bots/slack/events
               </code>
-              <code className="block px-2.5 py-1.5 bg-slate-100 dark:bg-slate-900 rounded font-mono text-[11px] break-all">
+              <code className="block px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] break-all">
                 Inbound Webhook: POST {webhookUrl}
               </code>
-              <p className="text-slate-500">
-                Header: <code className="font-mono">X-FixDesk-Webhook-Secret: {organization.webhookSecret || 'Hidden'}</code>
+              <p className="text-[11px] text-[#71717A]">
+                Header:{' '}
+                <code className="font-mono">
+                  X-FixDesk-Webhook-Secret: {organization.webhookSecret || 'Hidden'}
+                </code>
               </p>
             </div>
           </div>

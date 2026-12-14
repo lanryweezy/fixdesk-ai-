@@ -1,4 +1,3 @@
-
 import React from 'react';
 
 interface CardProps {
@@ -10,8 +9,8 @@ interface CardProps {
 export const Card: React.FC<CardProps> = ({ children, className = '', onClick }) => {
   return (
     <div
-        onClick={onClick}
-        className={`bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-sm p-6 ${className}`}
+      onClick={onClick}
+      className={`bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-lg p-5 ${className}`}
     >
       {children}
     </div>

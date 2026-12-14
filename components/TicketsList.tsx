@@ -1,102 +1,35 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import Fuse from 'fuse.js';
 import { Ticket, TicketStatus } from '../types';
-import { CogIcon, CloudArrowDownIcon } from './icons/Icons';
+import { CloudArrowDownIcon } from './icons/Icons';
 import { backend } from '../services/backend';
 
-const StatusBadge: React.FC<{ status: TicketStatus }> = ({ status }) => {
-  const baseClasses = 'px-2.5 py-0.5 text-xs font-semibold rounded-full inline-block';
-  const statusClasses: Record<TicketStatus, string> = {
-    [TicketStatus.NEW]: 'bg-blue-100 text-blue-800',
-    [TicketStatus.IN_PROGRESS]: 'bg-yellow-100 text-yellow-800',
-    [TicketStatus.RESOLVED]: 'bg-green-100 text-green-800',
-    [TicketStatus.AI_RESOLVED]: 'bg-purple-100 text-purple-800',
-    [TicketStatus.NEEDS_ATTENTION]: 'bg-red-100 text-red-800',
-    [TicketStatus.SELF_HEALED]: 'bg-indigo-100 text-indigo-800',
+const STATUS_DOT: Record<TicketStatus, string> = {
+  [TicketStatus.NEW]: 'bg-[#2563EB]',
+  [TicketStatus.IN_PROGRESS]: 'bg-amber-500',
+  [TicketStatus.RESOLVED]: 'bg-emerald-600',
+  [TicketStatus.AI_RESOLVED]: 'bg-[#111113] dark:bg-white',
+  [TicketStatus.NEEDS_ATTENTION]: 'bg-red-600',
+  [TicketStatus.SELF_HEALED]: 'bg-emerald-600',
+};
+
+const StatusCell: React.FC<{ status: TicketStatus }> = ({ status }) => (
+  <span className="inline-flex items-center gap-1.5 text-xs text-[#3F3F46] dark:text-[#D4D4D8] whitespace-nowrap">
+    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT[status] || 'bg-[#A1A1AA]'}`} />
+    {status}
+  </span>
+);
+
+const PriorityCell: React.FC<{ priority: 'Low' | 'Medium' | 'High' }> = ({ priority }) => {
+  const styles = {
+    High: 'text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900',
+    Medium: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900',
+    Low: 'text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] border-[#E6E5E0] dark:border-[#26262B]',
   };
-  return <span className={`${baseClasses} ${statusClasses[status] || 'bg-slate-100 text-slate-700'}`}>{status}</span>;
-};
-
-const SentimentBadge: React.FC<{ sentiment?: 'Frustrated' | 'Neutral' | 'Positive' }> = ({ sentiment }) => {
-  if (!sentiment) return null;
-  const classes =
-    sentiment === 'Frustrated'
-      ? 'bg-rose-100 text-rose-700'
-      : sentiment === 'Positive'
-      ? 'bg-emerald-100 text-emerald-700'
-      : 'bg-slate-100 text-slate-600';
   return (
-    <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-full ${classes}`}>
-      {sentiment}
+    <span className={`inline-flex px-1.5 py-0.5 text-[11px] font-mono rounded border ${styles[priority]}`}>
+      {priority}
     </span>
-  );
-};
-
-const PriorityBadge: React.FC<{ priority: 'Low' | 'Medium' | 'High' }> = ({ priority }) => {
-  const priorityClasses = {
-    Low: 'text-slate-500',
-    Medium: 'text-amber-600',
-    High: 'text-red-600 font-semibold',
-  };
-  return <span className={`text-xs font-medium ${priorityClasses[priority]}`}>{priority}</span>;
-};
-
-const CategoryBadge: React.FC<{ category?: string }> = ({ category }) => {
-  if (!category) return null;
-  return (
-    <span className="px-2 py-0.5 text-xs font-medium rounded-full inline-block bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-      {category}
-    </span>
-  );
-};
-
-interface TicketItemProps {
-  ticket: Ticket;
-  onSelect: (ticket: Ticket) => void;
-}
-
-const TicketItem: React.FC<TicketItemProps> = ({ ticket, onSelect }) => {
-  const date = new Date(ticket.createdAt).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
-  const derivedCategory =
-    ticket.category || (ticket.title.includes(':') ? ticket.title.split(':')[0].trim() : undefined);
-
-  return (
-    <div
-      onClick={() => onSelect(ticket)}
-      className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-4 cursor-pointer hover:shadow-lg hover:border-brand-primary transition-all duration-200 flex flex-col justify-between"
-    >
-      <div>
-        <div className="flex justify-between items-start gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            <StatusBadge status={ticket.status} />
-            <SentimentBadge sentiment={ticket.sentiment} />
-          </div>
-          <span className="text-xs text-slate-400 shrink-0">{date}</span>
-        </div>
-        <h3 className="font-semibold text-slate-800 dark:text-slate-100 mt-2 truncate">
-          {ticket.title}
-        </h3>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
-          {ticket.description}
-        </p>
-      </div>
-      <div className="flex justify-between items-center mt-4 pt-3 border-t border-slate-100 dark:border-slate-700">
-        <div className="text-sm text-slate-600 dark:text-slate-300 truncate">
-          <span className="font-medium">{ticket.reportedBy}</span>
-        </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <CategoryBadge category={derivedCategory} />
-          <PriorityBadge priority={ticket.priority} />
-          {(ticket.status === TicketStatus.AI_RESOLVED ||
-            ticket.status === TicketStatus.SELF_HEALED) && (
-            <CogIcon className="w-5 h-5 text-purple-500" title="Resolved by AI" />
-          )}
-        </div>
-      </div>
-    </div>
   );
 };
 
@@ -174,6 +107,14 @@ export const TicketsList: React.FC<TicketsListProps> = ({
     setSelectedTicketIds(newSelected);
   };
 
+  const toggleSelectAll = () => {
+    if (selectedTicketIds.size === filteredTickets.length && filteredTickets.length > 0) {
+      setSelectedTicketIds(new Set());
+    } else {
+      setSelectedTicketIds(new Set(filteredTickets.map((t) => t.id)));
+    }
+  };
+
   const handleBulkStatusChange = async (status: TicketStatus) => {
     if (!status) return;
     for (const id of selectedTicketIds) {
@@ -212,122 +153,205 @@ export const TicketsList: React.FC<TicketsListProps> = ({
   };
 
   return (
-    <div className="space-y-6 relative pb-20">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div className="flex items-center gap-4">
-          <h2 className="text-3xl font-bold text-slate-800 dark:text-slate-100">
-            {role === 'admin' ? 'All Tickets' : 'My Tickets'}
-          </h2>
-          {role === 'admin' && filteredTickets.length > 0 && (
-            <button
-              onClick={handleExportCSV}
-              className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 transition-all border border-slate-200 dark:border-slate-700"
-              title="Export to CSV"
-            >
-              <CloudArrowDownIcon className="w-4 h-4" />
-              Export
-            </button>
-          )}
+    <div className="space-y-5 max-w-6xl mx-auto relative pb-16">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5]">
+              {role === 'admin' ? 'Tickets' : 'My Tickets'}
+            </h1>
+            <span className="text-[11px] font-mono text-[#71717A] bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] px-1.5 py-0.5 rounded tabular-nums">
+              {filteredTickets.length}
+            </span>
+          </div>
+          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
+            {role === 'admin'
+              ? 'Incoming incidents triaged by FixDesk AI and escalated to IT.'
+              : 'Track the status and resolution of your submitted IT requests.'}
+          </p>
         </div>
-        <div className="flex flex-wrap gap-3 w-full md:w-auto">
-          <input
-            type="text"
-            placeholder="Search tickets..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary min-w-[200px] flex-1 md:flex-none"
-          />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as TicketStatus | 'All')}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary"
+
+        {role === 'admin' && filteredTickets.length > 0 && (
+          <button
+            onClick={handleExportCSV}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#F4F3EF] dark:hover:bg-[#1D1D21] transition-colors self-start sm:self-auto"
+            title="Export to CSV"
           >
-            <option value="All">All Statuses</option>
-            {Object.values(TicketStatus).map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <select
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value as 'Low' | 'Medium' | 'High' | 'All')}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary"
-          >
-            <option value="All">All Priorities</option>
-            <option value="Low">Low</option>
-            <option value="Medium">Medium</option>
-            <option value="High">High</option>
-          </select>
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as 'Newest' | 'Oldest' | 'Priority')}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary"
-          >
-            <option value="Newest">Newest First</option>
-            <option value="Oldest">Oldest First</option>
-            <option value="Priority">Priority (High to Low)</option>
-          </select>
-        </div>
+            <CloudArrowDownIcon className="w-3.5 h-3.5 text-[#71717A]" />
+            Export CSV
+          </button>
+        )}
       </div>
 
-      {filteredTickets.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-          {filteredTickets.map((ticket) => (
-            <div key={ticket.id} className="relative group">
-              {role === 'admin' && (
-                <div
-                  onClick={(e) => toggleSelect(ticket.id, e)}
-                  className={`absolute top-3 left-3 z-10 w-5 h-5 rounded border flex items-center justify-center cursor-pointer transition-all ${
-                    selectedTicketIds.has(ticket.id)
-                      ? 'bg-brand-primary border-brand-primary'
-                      : 'bg-white/50 border-slate-300 opacity-0 group-hover:opacity-100'
-                  }`}
-                >
-                  {selectedTicketIds.has(ticket.id) && (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      strokeWidth={3}
-                      stroke="currentColor"
-                      className="w-3.5 h-3.5 text-white"
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-                    </svg>
-                  )}
-                </div>
-              )}
-              <TicketItem ticket={ticket} onSelect={onSelectTicket} />
-            </div>
+      {/* Filter Toolbar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <input
+          type="text"
+          placeholder="Search tickets..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="px-3 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] placeholder-[#71717A] focus:outline-none focus:border-[#111113] dark:focus:border-[#F4F4F5] min-w-[220px] flex-1 sm:flex-none"
+        />
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as TicketStatus | 'All')}
+          className="px-2.5 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#3F3F46] dark:text-[#D4D4D8] focus:outline-none focus:border-[#111113] dark:focus:border-[#F4F4F5]"
+        >
+          <option value="All">Status: All</option>
+          {Object.values(TicketStatus).map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
           ))}
+        </select>
+        <select
+          value={priorityFilter}
+          onChange={(e) => setPriorityFilter(e.target.value as 'Low' | 'Medium' | 'High' | 'All')}
+          className="px-2.5 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#3F3F46] dark:text-[#D4D4D8] focus:outline-none focus:border-[#111113] dark:focus:border-[#F4F4F5]"
+        >
+          <option value="All">Priority: All</option>
+          <option value="High">High</option>
+          <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as 'Newest' | 'Oldest' | 'Priority')}
+          className="px-2.5 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#3F3F46] dark:text-[#D4D4D8] focus:outline-none focus:border-[#111113] dark:focus:border-[#F4F4F5] sm:ml-auto"
+        >
+          <option value="Newest">Sort: Newest</option>
+          <option value="Oldest">Sort: Oldest</option>
+          <option value="Priority">Sort: Priority</option>
+        </select>
+      </div>
+
+      {/* Dense Queue Table */}
+      {filteredTickets.length > 0 ? (
+        <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                {role === 'admin' && (
+                  <th className="py-2.5 pl-4 pr-2 w-8">
+                    <input
+                      type="checkbox"
+                      checked={
+                        selectedTicketIds.size === filteredTickets.length &&
+                        filteredTickets.length > 0
+                      }
+                      onChange={toggleSelectAll}
+                      className="rounded border-[#D4D4CE] dark:border-[#323238] accent-[#111113]"
+                      aria-label="Select all tickets"
+                    />
+                  </th>
+                )}
+                <th className="py-2.5 px-3 w-28">ID</th>
+                <th className="py-2.5 px-3">Issue</th>
+                <th className="py-2.5 px-3 hidden md:table-cell">Status</th>
+                <th className="py-2.5 px-3">Priority</th>
+                <th className="py-2.5 px-3 hidden lg:table-cell">Reporter</th>
+                <th className="py-2.5 pl-3 pr-4 text-right w-24">Created</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
+              {filteredTickets.map((ticket) => {
+                const date = new Date(ticket.createdAt).toLocaleDateString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                });
+                const derivedCategory =
+                  ticket.category ||
+                  (ticket.title.includes(':') ? ticket.title.split(':')[0].trim() : undefined);
+                const isSelected = selectedTicketIds.has(ticket.id);
+
+                return (
+                  <tr
+                    key={ticket.id}
+                    onClick={() => onSelectTicket(ticket)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#F4F3EF] dark:bg-[#1C1C21]'
+                        : 'hover:bg-[#FAF9F7] dark:hover:bg-[#18181C]'
+                    }`}
+                  >
+                    {role === 'admin' && (
+                      <td
+                        className="py-3 pl-4 pr-2 align-middle"
+                        onClick={(e) => toggleSelect(ticket.id, e)}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => {}}
+                          className="rounded border-[#D4D4CE] dark:border-[#323238] accent-[#111113] cursor-pointer"
+                          aria-label={`Select ${ticket.id}`}
+                        />
+                      </td>
+                    )}
+                    <td className="py-3 px-3 align-middle font-mono text-[11px] text-[#71717A] whitespace-nowrap">
+                      {ticket.id}
+                    </td>
+                    <td className="py-3 px-3 align-middle max-w-md">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[13px] font-medium text-[#111113] dark:text-[#F4F4F5] truncate">
+                          {ticket.title}
+                        </span>
+                        {derivedCategory && (
+                          <span className="hidden sm:inline-block shrink-0 text-[10px] font-mono text-[#71717A] bg-[#FAF9F7] dark:bg-[#1B1B20] border border-[#E6E5E0] dark:border-[#26262B] px-1.5 py-0.5 rounded">
+                            {derivedCategory}
+                          </span>
+                        )}
+                        {ticket.sentiment === 'Frustrated' && (
+                          <span className="hidden xl:inline-block shrink-0 text-[10px] font-mono text-red-700 dark:text-red-400">
+                            Urgent tone
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5">
+                        {ticket.description}
+                      </p>
+                    </td>
+                    <td className="py-3 px-3 align-middle hidden md:table-cell">
+                      <StatusCell status={ticket.status} />
+                    </td>
+                    <td className="py-3 px-3 align-middle whitespace-nowrap">
+                      <PriorityCell priority={ticket.priority} />
+                    </td>
+                    <td className="py-3 px-3 align-middle hidden lg:table-cell text-xs text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
+                      {ticket.reportedBy}
+                    </td>
+                    <td className="py-3 pl-3 pr-4 align-middle text-right font-mono text-[11px] text-[#71717A] whitespace-nowrap tabular-nums">
+                      {date}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
-        <div className="text-center py-20 bg-white dark:bg-slate-800 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-          <p className="text-slate-500 dark:text-slate-400">
-            No tickets found matching your criteria.
-          </p>
+        <div className="text-center py-16 bg-white dark:bg-[#131316] rounded-lg border border-dashed border-[#D4D4CE] dark:border-[#26262B]">
+          <p className="text-xs text-[#71717A]">No tickets found matching your criteria.</p>
         </div>
       )}
 
+      {/* Bulk Action Dock */}
       {selectedTicketIds.size > 0 && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-6 py-4 rounded-2xl shadow-2xl flex items-center gap-6 z-50">
-          <div className="flex items-center gap-3 pr-6 border-r border-slate-700">
-            <span className="bg-brand-primary text-[10px] font-bold px-2 py-0.5 rounded-full">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-[#111113] text-white border border-[#26262B] px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-4 z-50">
+          <div className="flex items-center gap-2 pr-4 border-r border-[#26262B]">
+            <span className="font-mono text-xs bg-white text-[#111113] font-semibold px-1.5 py-0.5 rounded tabular-nums">
               {selectedTicketIds.size}
             </span>
-            <span className="text-sm font-medium">Tickets Selected</span>
+            <span className="text-xs text-[#D4D4D8]">selected</span>
           </div>
-          <div className="flex items-center gap-4">
-            <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">
-              Bulk Actions:
-            </p>
+          <div className="flex items-center gap-2.5">
             <select
               defaultValue=""
               onChange={(e) => handleBulkStatusChange(e.target.value as TicketStatus)}
-              className="bg-slate-800 border-none rounded-lg text-xs font-bold px-3 py-1.5 focus:ring-2 focus:ring-brand-primary outline-none"
+              className="bg-[#1D1D21] border border-[#2E2E35] rounded text-xs text-white px-2.5 py-1 outline-none"
             >
-              <option value="">Update Status...</option>
+              <option value="">Set status...</option>
               {Object.values(TicketStatus).map((s) => (
                 <option key={s} value={s}>
                   {s}
@@ -336,7 +360,7 @@ export const TicketsList: React.FC<TicketsListProps> = ({
             </select>
             <button
               onClick={() => setSelectedTicketIds(new Set())}
-              className="text-xs text-slate-400 hover:text-white transition-colors"
+              className="text-xs text-[#A1A1AA] hover:text-white transition-colors px-1.5"
             >
               Clear
             </button>

@@ -1,13 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Card } from './common/Card';
-import {
-  Cog8ToothIcon,
-  ShieldCheckIcon,
-  UserIcon,
-  BrainCircuit,
-  SunIcon,
-  MoonIcon,
-} from './icons/Icons';
+import { SunIcon, MoonIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import { TeamDeployment } from './TeamDeployment';
 import { EnterpriseIntegrations } from './EnterpriseIntegrations';
@@ -72,7 +65,7 @@ export const Settings: React.FC<SettingsProps> = ({
   const handleWorkspaceChange = async (id: string) => {
     await window.electronAPI.updateSettings({ activeWorkspaceId: id });
     if (onRefreshData) onRefreshData();
-    addToast(`Switched to workspace: ${id}`, 'success');
+    addToast(`Switched workspace to ${id}`, 'success');
   };
 
   const handleSaveApiKey = async () => {
@@ -106,78 +99,205 @@ export const Settings: React.FC<SettingsProps> = ({
   const handleGenerateMockData = async () => {
     setIsGenerating(true);
     try {
-      await window.electronAPI.generateMockData();
-      if (onRefreshData) onRefreshData();
-      addToast('Sample tickets generated successfully', 'success');
-    } catch {
-      addToast('Failed to generate sample data', 'error');
+      if (apiClient) {
+        const samples = [
+          {
+            title: 'VPN: WireGuard disconnects every 10 minutes',
+            description: 'Corporate VPN tunnel drops on Wi-Fi switch and requires manual reconnect.',
+            priority: 'High' as const,
+            category: 'Network',
+          },
+          {
+            title: 'Email: Outlook stuck on Updating Inbox',
+            description: 'Shared mailbox stopped syncing after password rotation this morning.',
+            priority: 'Medium' as const,
+            category: 'Email',
+          },
+          {
+            title: 'Software: Slack desktop freezes during screen share',
+            description: 'Hardware acceleration appears to spike GPU usage during huddles.',
+            priority: 'Low' as const,
+            category: 'Software',
+          },
+          {
+            title: 'Account: MFA prompt looping on Microsoft 365',
+            description: 'Authenticator push succeeds on phone but browser redirects back to login.',
+            priority: 'High' as const,
+            category: 'Account',
+          },
+          {
+            title: 'Hardware: External monitor not detected via USB-C dock',
+            description: 'Second display stays black after laptop wakes from sleep.',
+            priority: 'Medium' as const,
+            category: 'Hardware',
+          },
+        ];
+        for (const item of samples) {
+          await apiClient.createTicket(item);
+        }
+        if (onRefreshData) onRefreshData();
+        addToast('Created 5 sample tickets in your organization workspace', 'success');
+      } else {
+        await window.electronAPI.generateMockData();
+        if (onRefreshData) onRefreshData();
+        addToast('Sample tickets generated', 'success');
+      }
+    } catch (err) {
+      addToast(`Failed to generate sample data: ${(err as Error).message}`, 'error');
     } finally {
       setIsGenerating(false);
     }
   };
 
+  const handleSetAiOpsPolicy = async (policy: 'manual' | 'autonomous') => {
+    try {
+      if (apiClient && authSession?.user.role === 'org_admin') {
+        const updatedOrg = await apiClient.updateOrg({ aiOpsPolicy: policy });
+        onOrganizationUpdated?.(updatedOrg);
+      } else {
+        await window.electronAPI.updateSettings({ aiOpsPolicy: policy });
+        if (onRefreshData) onRefreshData();
+      }
+      addToast(
+        policy === 'autonomous'
+          ? 'Remediation mode set to Autonomous'
+          : 'Remediation mode set to Manual',
+        'success'
+      );
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleExportSupportBundle = async () => {
+    try {
+      const success = await window.electronAPI.exportSupportBundle();
+      if (success) {
+        addToast('Support bundle exported', 'success');
+        return;
+      }
+      const bundle = {
+        exportedAt: new Date().toISOString(),
+        runtime: 'web-browser',
+        organization: authSession?.organization.name || activeWorkspaceId,
+        aiOpsPolicy,
+        role,
+      };
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fixdesk-support-bundle-${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addToast('Sanitized support bundle downloaded', 'success');
+    } catch {
+      addToast('Failed to export support bundle', 'error');
+    }
+  };
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div>
-        <h2 className="text-3xl font-bold text-slate-800 dark:text-slate-100">Settings</h2>
-        <p className="text-slate-500 dark:text-slate-400 mt-1">
-          Manage your application preferences and configuration.
+    <div className="max-w-4xl mx-auto space-y-6 pb-10">
+      <div className="pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
+        <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5]">
+          Settings
+        </h1>
+        <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
+          Workspace preferences, AI policies, identity providers, and endpoint enrollment.
         </p>
       </div>
 
+      {/* General & Profile */}
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <UserIcon className="w-5 h-5 text-slate-500" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">User Profile</h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Profile &amp; Workspace
+          </h2>
         </div>
-        <div className="p-6 space-y-6">
-          <div>
-            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">
-              Display Name
-            </label>
-            <div className="flex gap-3">
+
+        <div className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
+          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">Display Name</p>
+              <p className="text-xs text-[#71717A] mt-0.5">Shown on tickets and audit logs.</p>
+            </div>
+            <div className="flex gap-2 w-full sm:w-auto">
               <input
                 type="text"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="flex-1 px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-brand-primary outline-none transition-all"
+                className="flex-1 sm:w-56 px-3 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white"
               />
               <button
                 onClick={() => onUpdateProfile(editName)}
                 disabled={editName === userName || !editName.trim()}
-                className="px-4 py-2 bg-brand-primary text-white rounded-lg text-sm font-bold hover:bg-brand-primary/90 transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
+                className="px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] rounded-md text-xs font-medium hover:opacity-90 disabled:opacity-40"
               >
                 Save
               </button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="p-5 flex items-center justify-between gap-4">
             <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">Persona Selection</p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Switch between Staff and IT Admin views (local mode).
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">Appearance</p>
+              <p className="text-xs text-[#71717A] mt-0.5">Switch between light and dark surfaces.</p>
+            </div>
+            <button
+              onClick={onDarkModeToggle}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
+            >
+              {isDarkMode ? (
+                <>
+                  <SunIcon className="w-3.5 h-3.5 text-[#71717A]" />
+                  Light
+                </>
+              ) : (
+                <>
+                  <MoonIcon className="w-3.5 h-3.5 text-[#71717A]" />
+                  Dark
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="p-5 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Local Persona ({role === 'admin' ? 'IT Admin' : 'Staff'})
+              </p>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Preview staff vs. IT admin views in offline desktop mode.
               </p>
             </div>
             <button
               onClick={onRoleToggle}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-brand-primary focus:ring-offset-2 ${
-                role === 'admin' ? 'bg-brand-primary' : 'bg-slate-200 dark:bg-slate-700'
+              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                role === 'admin' ? 'bg-[#111113] dark:bg-white' : 'bg-[#D4D4CE] dark:bg-[#323238]'
               }`}
+              aria-label="Toggle local persona"
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  role === 'admin' ? 'translate-x-6' : 'translate-x-1'
+                className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                  role === 'admin'
+                    ? 'translate-x-4 bg-white dark:bg-[#111113]'
+                    : 'translate-x-1 bg-white'
                 }`}
               />
             </button>
           </div>
 
-          <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="p-5 flex items-center justify-between gap-4">
             <div>
-              <p className="font-bold text-slate-800 dark:text-slate-100">Launch on Startup</p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Automatically start FixDesk AI when you log in.
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Launch on Startup
+              </p>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Start FixDesk automatically on OS login.
               </p>
             </div>
             <button
@@ -185,49 +305,34 @@ export const Settings: React.FC<SettingsProps> = ({
                 await window.electronAPI.updateSettings({ autoLaunch: !autoLaunch });
                 if (onRefreshData) onRefreshData();
               }}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${
-                autoLaunch ? 'bg-brand-primary' : 'bg-slate-200 dark:bg-slate-700'
+              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                autoLaunch ? 'bg-[#111113] dark:bg-white' : 'bg-[#D4D4CE] dark:bg-[#323238]'
               }`}
+              aria-label="Toggle launch on startup"
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  autoLaunch ? 'translate-x-6' : 'translate-x-1'
+                className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                  autoLaunch
+                    ? 'translate-x-4 bg-white dark:bg-[#111113]'
+                    : 'translate-x-1 bg-white'
                 }`}
               />
             </button>
           </div>
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="p-5 flex items-center justify-between gap-4">
             <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">
-                Support &amp; Diagnostics
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Local Workspace
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Export sanitized logs, OS diagnostics, and tickets (API keys excluded).
-              </p>
-            </div>
-            <button
-              onClick={async () => {
-                const success = await window.electronAPI.exportSupportBundle();
-                if (success) addToast('Support bundle exported successfully', 'success');
-              }}
-              className="px-4 py-2 bg-slate-800 text-white text-xs font-bold rounded-lg hover:bg-slate-700 transition-colors"
-            >
-              Export Support Bundle
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
-            <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">Active Workspace</p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[#71717A] mt-0.5">
                 Isolate local tickets and solutions by workspace ID.
               </p>
             </div>
             <select
               value={activeWorkspaceId}
-              onChange={(e) => handleWorkspaceChange(e.target.value)}
-              className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-brand-primary outline-none"
+              onChange={(e) => void handleWorkspaceChange(e.target.value)}
+              className="px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#111113] dark:text-[#F4F4F5] outline-none"
             >
               <option value="DEFAULT">Default Workspace</option>
               <option value="ACME_CORP">ACME Corp</option>
@@ -236,146 +341,109 @@ export const Settings: React.FC<SettingsProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="p-5 flex items-center justify-between gap-4">
             <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">Appearance Mode</p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Toggle between Light and Dark mode.
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Support Bundle
+              </p>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Export sanitized logs, OS diagnostics, and tickets (keys excluded).
               </p>
             </div>
             <button
-              onClick={onDarkModeToggle}
-              className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors border border-slate-200 dark:border-slate-700"
+              onClick={() => void handleExportSupportBundle()}
+              className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
             >
-              {isDarkMode ? (
-                <>
-                  <SunIcon className="w-4 h-4 text-amber-500" />
-                  <span className="text-xs font-medium text-slate-200">Light Mode</span>
-                </>
-              ) : (
-                <>
-                  <MoonIcon className="w-4 h-4 text-indigo-500" />
-                  <span className="text-xs font-medium text-slate-700">Dark Mode</span>
-                </>
-              )}
+              Export bundle
             </button>
-          </div>
-
-          <div className="flex items-center gap-4 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-700">
-            <div
-              className={`p-3 rounded-lg ${
-                role === 'admin' ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'
-              }`}
-            >
-              {role === 'admin' ? (
-                <ShieldCheckIcon className="w-6 h-6" />
-              ) : (
-                <UserIcon className="w-6 h-6" />
-              )}
-            </div>
-            <div>
-              <p className="font-bold text-slate-800 dark:text-slate-100 capitalize">
-                {role} Mode Active
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {role === 'admin'
-                  ? 'Full access to analytics, all tickets, diagnostic terminal, and automation rules.'
-                  : 'Report issues, track your tickets, and access self-service tools.'}
-              </p>
-            </div>
           </div>
         </div>
       </Card>
 
+      {/* AI Configuration */}
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <BrainCircuit className="w-5 h-5 text-slate-500" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">AI Configuration</h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            AI &amp; Execution Policy
+          </h2>
         </div>
-        <div className="p-6 space-y-6">
+
+        <div className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
           {role === 'admin' && (
-            <div className="p-4 bg-indigo-50 dark:bg-brand-primary/10 rounded-xl border border-brand-primary/20">
-              <div className="flex items-center justify-between mb-4">
+            <div className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-4">
                 <div>
-                  <p className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                    <BrainCircuit className="w-4 h-4 text-brand-primary" />
-                    Gemini API Key
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                      Gemini API Key
+                    </p>
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
                         hasGeminiApiKey
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-amber-100 text-amber-700'
+                          ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900'
+                          : 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900'
                       }`}
                     >
-                      {hasGeminiApiKey ? 'Configured' : 'Not Set'}
+                      {hasGeminiApiKey ? 'Configured' : 'Not set'}
                     </span>
-                  </p>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">
-                    Enter a new Google AI Studio API key to enable or rotate Gemini AI access.
+                  </div>
+                  <p className="text-xs text-[#71717A] mt-0.5">
+                    Encrypted with OS safeStorage or stored securely on your FixDesk server.
                   </p>
                 </div>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={editApiKey}
+                  onChange={(e) => setEditApiKey(e.target.value)}
+                  placeholder={
+                    hasGeminiApiKey
+                      ? 'Key configured (enter a new key to rotate)...'
+                      : 'Paste Google AI Studio API key...'
+                  }
+                  className="flex-1 px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white"
+                />
                 <button
-                  onClick={handleSaveApiKey}
+                  onClick={() => void handleSaveApiKey()}
                   disabled={!editApiKey.trim()}
-                  className="px-4 py-2 bg-brand-primary text-white text-sm font-bold rounded-lg hover:opacity-90 transition-all disabled:opacity-50"
+                  className="px-3.5 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90 disabled:opacity-40"
                 >
-                  Save Key
+                  Save key
                 </button>
               </div>
-              <input
-                type="password"
-                value={editApiKey}
-                onChange={(e) => setEditApiKey(e.target.value)}
-                placeholder={
-                  hasGeminiApiKey
-                    ? 'Key saved locally (enter a new key to replace it)...'
-                    : 'Paste your Gemini API key here...'
-                }
-                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-brand-primary outline-none text-slate-800 dark:text-slate-100"
-              />
-              <p className="mt-2 text-[10px] text-slate-500 dark:text-slate-400">
-                Encrypted with OS safeStorage and never included in support bundle exports.
-              </p>
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">
-                AIOps Execution Policy
+              <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Remediation Mode
               </p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Determine whether diagnostic actions run automatically or require manual approval.
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Require human approval before executing fixes, or allow autonomous Tier-1 execution.
               </p>
             </div>
-            <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+            <div className="inline-flex p-0.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#F4F3EF] dark:bg-[#18181B] shrink-0 self-start sm:self-auto">
               <button
-                onClick={async () => {
-                  await window.electronAPI.updateSettings({ aiOpsPolicy: 'manual' });
-                  if (onRefreshData) onRefreshData();
-                  addToast('AIOps Policy: Manual approval required', 'success');
-                }}
-                className={`px-3 py-1.5 text-[10px] font-bold rounded-md transition-all ${
+                onClick={() => void handleSetAiOpsPolicy('manual')}
+                className={`px-3 py-1 text-[11px] font-mono uppercase rounded transition-colors ${
                   aiOpsPolicy === 'manual'
-                    ? 'bg-white dark:bg-slate-700 text-brand-primary shadow-sm'
-                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                    ? 'bg-white dark:bg-[#27272A] text-[#111113] dark:text-white font-medium border border-[#E6E5E0] dark:border-[#323238]'
+                    : 'text-[#71717A] border border-transparent'
                 }`}
               >
-                MANUAL
+                Manual
               </button>
               <button
-                onClick={async () => {
-                  await window.electronAPI.updateSettings({ aiOpsPolicy: 'autonomous' });
-                  if (onRefreshData) onRefreshData();
-                  addToast('AIOps Policy: Autonomous diagnostics active', 'info');
-                }}
-                className={`px-3 py-1.5 text-[10px] font-bold rounded-md transition-all ${
+                onClick={() => void handleSetAiOpsPolicy('autonomous')}
+                className={`px-3 py-1 text-[11px] font-mono uppercase rounded transition-colors ${
                   aiOpsPolicy === 'autonomous'
-                    ? 'bg-white dark:bg-slate-700 text-brand-primary shadow-sm'
-                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                    ? 'bg-white dark:bg-[#27272A] text-[#111113] dark:text-white font-medium border border-[#E6E5E0] dark:border-[#323238]'
+                    : 'text-[#71717A] border border-transparent'
                 }`}
               >
-                AUTONOMOUS
+                Autonomous
               </button>
             </div>
           </div>
@@ -397,74 +465,74 @@ export const Settings: React.FC<SettingsProps> = ({
         </>
       )}
 
+      {/* Desktop Agent Enrollment */}
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <ShieldCheckIcon className="w-5 h-5 text-brand-primary" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">
-            Desktop Endpoint Agent Enrollment
-          </h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Desktop Agent Enrollment
+          </h2>
         </div>
-        <div className="p-6 space-y-4">
+        <div className="p-5">
           {agentStatus.enrolled ? (
-            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-xs">
-              <p className="font-bold text-emerald-700 dark:text-emerald-300">
-                This device is enrolled in {agentStatus.organizationName || 'your organization'}
+            <div className="p-3.5 rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/20 text-xs">
+              <p className="font-medium text-emerald-800 dark:text-emerald-300">
+                Enrolled in {agentStatus.organizationName || 'your organization'}
               </p>
-              <p className="text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-                Device ID: {agentStatus.deviceId} ({agentStatus.serverUrl})
+              <p className="text-emerald-700 dark:text-emerald-400 mt-0.5 font-mono text-[11px]">
+                {agentStatus.deviceId} ({agentStatus.serverUrl})
               </p>
             </div>
           ) : (
-            <form onSubmit={handleEnrollDesktopAgent} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <form onSubmit={handleEnrollDesktopAgent} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="url"
                 value={enrollUrl}
                 onChange={(e) => setEnrollUrl(e.target.value)}
-                placeholder="Server URL (http://localhost:4000)"
-                className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                placeholder="Server URL"
+                className="px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               />
               <input
                 type="password"
                 value={enrollToken}
                 onChange={(e) => setEnrollToken(e.target.value)}
-                placeholder="Organization enrollment token (fxenroll_...)"
-                className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                placeholder="Enrollment token (fxenroll_...)"
+                className="px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
               />
               <button
                 type="submit"
                 disabled={!enrollToken.trim()}
-                className="px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50"
+                className="px-3.5 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90 disabled:opacity-40"
               >
-                Enroll This Machine
+                Enroll this machine
               </button>
             </form>
           )}
         </div>
       </Card>
 
+      {/* Developer Tools */}
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <Cog8ToothIcon className="w-5 h-5 text-slate-500" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">Developer Tools</h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Developer Tools
+          </h2>
         </div>
-        <div className="p-6 space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="font-semibold text-slate-700 dark:text-slate-200">
-                Sample Data Generator
-              </p>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Populate the local workspace with 50 time-distributed sample tickets.
-              </p>
-            </div>
-            <button
-              onClick={handleGenerateMockData}
-              disabled={isGenerating}
-              className="px-4 py-2 bg-slate-800 dark:bg-slate-700 text-white rounded-lg text-sm font-bold hover:bg-slate-900 transition-all disabled:bg-slate-300"
-            >
-              {isGenerating ? 'Generating...' : 'Generate Data'}
-            </button>
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+              Seed Sample Tickets
+            </p>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              Populate the local workspace with 50 time-distributed incidents for evaluation.
+            </p>
           </div>
+          <button
+            onClick={() => void handleGenerateMockData()}
+            disabled={isGenerating}
+            className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24] disabled:opacity-40"
+          >
+            {isGenerating ? 'Generating...' : 'Generate data'}
+          </button>
         </div>
       </Card>
     </div>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 interface LandingPageProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
@@ -21,14 +21,14 @@ const COMPARISON_ROWS = [
     meshAction1: 'Alerts only',
   },
   {
-    feature: 'Remote control engine & latency',
-    fixdesk: 'WebRTC + Rust enigo sidecar',
+    feature: 'Remote control engine & endpoint agent',
+    fixdesk: 'WebRTC + Rust agent (817 KB)',
     anydesk: 'Proprietary DeskRT',
     rustdesk: 'Rust native (AGPL)',
     meshAction1: 'Web / Agent',
   },
   {
-    feature: 'Adaptive bandwidth (480p–1080p), clipboard & P2P file transfer',
+    feature: 'Adaptive bandwidth (480p-1080p), clipboard & P2P file transfer',
     fixdesk: 'Included',
     anydesk: 'Paid tiers',
     rustdesk: 'Included',
@@ -50,7 +50,7 @@ const COMPARISON_ROWS = [
   },
   {
     feature: 'Self-hosted Docker / Kubernetes + OIDC SSO + SCIM 2.0',
-    fixdesk: 'Included',
+    fixdesk: 'Included (or one-time license)',
     anydesk: 'Enterprise quote',
     rustdesk: 'Pro license',
     meshAction1: 'MeshCentral / Paid',
@@ -61,6 +61,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenAuth,
   onContinueOffline,
 }) => {
+  const [billingMode, setBillingMode] = useState<'saas' | 'perpetual'>('saas');
+  const [annualBilling, setAnnualBilling] = useState(true);
+
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-[#111113] font-sans selection:bg-[#111113] selection:text-white">
       {/* Top Navigation */}
@@ -80,8 +83,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#workflow" className="hover:text-[#111113] transition-colors">
               How it works
             </a>
+            <a href="#ai" className="hover:text-[#111113] transition-colors">
+              AI Stack
+            </a>
             <a href="#compare" className="hover:text-[#111113] transition-colors">
               Compare
+            </a>
+            <a href="#pricing" className="hover:text-[#111113] transition-colors">
+              Pricing
             </a>
             <a href="#deploy" className="hover:text-[#111113] transition-colors">
               Deployment
@@ -123,7 +132,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <p className="text-lg text-[#52525B] leading-relaxed max-w-xl">
               Employees message FixDesk in Microsoft Teams, Skype, Slack, or the desktop tray.
               Your organization&apos;s AI checks verified runbooks, executes allowlisted OS
-              diagnostics, and closes Tier-1 tickets automatically—handing off to an IT engineer
+              diagnostics, and closes Tier-1 tickets automatically, handing off to an IT engineer
               with live Rust-powered remote desktop only when human intervention is required.
             </p>
 
@@ -133,15 +142,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={() => onOpenAuth('register')}
                 className="px-5 py-2.5 bg-[#111113] text-white text-sm font-medium rounded-md hover:bg-[#27272A] transition-colors"
               >
-                Start organization workspace
+                Start free (up to 15 endpoints)
               </button>
-              <button
-                type="button"
-                onClick={() => onOpenAuth('login')}
+              <a
+                href="#pricing"
                 className="px-5 py-2.5 bg-white border border-[#D4D3CE] text-[#111113] text-sm font-medium rounded-md hover:border-[#111113] transition-colors"
               >
-                Sign in to console
-              </button>
+                View SaaS &amp; one-time pricing
+              </a>
               <button
                 type="button"
                 onClick={onContinueOffline}
@@ -154,15 +162,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="pt-6 grid grid-cols-3 gap-6 border-t border-[#E6E5E0] max-w-lg">
               <div>
                 <p className="font-mono text-xs text-[#71717A] uppercase">Endpoint footprint</p>
-                <p className="text-sm font-semibold mt-1">Rust enigo sidecar</p>
+                <p className="text-sm font-semibold mt-1">817 KB Rust agent</p>
               </div>
               <div>
                 <p className="font-mono text-xs text-[#71717A] uppercase">Chat channels</p>
                 <p className="text-sm font-semibold mt-1">Teams, Skype, Slack</p>
               </div>
               <div>
-                <p className="font-mono text-xs text-[#71717A] uppercase">Hosting</p>
-                <p className="text-sm font-semibold mt-1">Cloud or self-host</p>
+                <p className="font-mono text-xs text-[#71717A] uppercase">Licensing</p>
+                <p className="text-sm font-semibold mt-1">Cloud or one-time</p>
               </div>
             </div>
           </div>
@@ -258,7 +266,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </h3>
               <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
                 Employees stay in Microsoft Teams, Skype, or Slack. FixDesk maintains threaded
-                ticket state automatically—resolving routine issues in chat and pinging IT
+                ticket state automatically, resolving routine issues in chat and pinging IT
                 channels with full diagnostic transcripts when escalating to a human.
               </p>
             </div>
@@ -269,7 +277,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Rust-backed remote desktop &amp; fleet control
               </h3>
               <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
-                Encrypted WebRTC with STUN/TURN traversal, adaptive 480p–1080p quality,
+                Encrypted WebRTC with STUN/TURN traversal, adaptive 480p-1080p quality,
                 multi-monitor switching, clipboard sync, P2P file transfer, session video
                 recording, explicit user consent, and an instant Ctrl+Shift+Esc kill switch.
               </p>
@@ -278,8 +286,72 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* AI Architecture & Models */}
+      <section id="ai" className="border-b border-[#E6E5E0] bg-white">
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="max-w-2xl mb-12">
+            <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+              AI Model Stack
+            </p>
+            <h2 className="text-3xl font-semibold tracking-tight mt-2">
+              Fast multimodal reasoning with zero vendor lock-in.
+            </h2>
+            <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
+              FixDesk separates reasoning, retrieval, and execution so you get sub-second ticket
+              triage at pennies per incident, or bring your own API key in self-hosted deployments.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                Reasoning &amp; Vision
+              </p>
+              <h3 className="text-sm font-semibold mt-2">Gemini 2.5 Flash</h3>
+              <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
+                Handles ticket categorization, screen-recording analysis, reply drafting, and
+                autonomous Tier-1 resolution with structured JSON outputs.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                Knowledge Retrieval (RAG)
+              </p>
+              <h3 className="text-sm font-semibold mt-2">text-embedding-004 + Local Fallback</h3>
+              <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
+                Vector-indexes your organization&apos;s solved tickets and runbooks. Automatically
+                falls back to a local 128-dim vector index when offline.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                Computer-Use Planner
+              </p>
+              <h3 className="text-sm font-semibold mt-2">Pluggable Provider Interface</h3>
+              <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
+                Action plans flow through a strict JSON schema into our native Rust input sidecar,
+                allowing Gemini, Claude, OpenAI, or local VLMs without rewriting endpoint agents.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                Privacy &amp; BYOK
+              </p>
+              <h3 className="text-sm font-semibold mt-2">Pre-Prompt PII Scrubbing</h3>
+              <p className="text-xs text-[#52525B] mt-2 leading-relaxed">
+                Emails, tokens, IPs, and sensitive IDs are redacted before leaving your server.
+                Self-hosted buyers use their own API keys with zero FixDesk AI markup.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Honest Comparison Table */}
-      <section id="compare" className="border-b border-[#E6E5E0] bg-white">
+      <section id="compare" className="border-b border-[#E6E5E0]">
         <div className="max-w-6xl mx-auto px-6 py-20">
           <div className="max-w-2xl mb-10">
             <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
@@ -289,12 +361,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Remote access, endpoint management, and AI triage in one stack.
             </h2>
             <p className="text-sm text-[#52525B] mt-2">
-              Instead of stitching together a ticketing tool, a remote viewer, and a separate RMM
+              Instead of paying separately for a ticketing tool, a remote viewer, and an RMM
               scripting tool, FixDesk unifies them around an AI-first resolution loop.
             </p>
           </div>
 
-          <div className="overflow-x-auto border border-[#E6E5E0] rounded-lg">
+          <div className="overflow-x-auto border border-[#E6E5E0] rounded-lg bg-white">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-[#FAF9F7] border-b border-[#E6E5E0] font-mono text-[11px] uppercase tracking-wider text-[#52525B]">
@@ -320,6 +392,263 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      {/* Pricing Section: Cloud SaaS + One-Time Perpetual Licenses */}
+      <section id="pricing" className="border-b border-[#E6E5E0] bg-white">
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
+            <div className="max-w-xl">
+              <p className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                Pricing
+              </p>
+              <h2 className="text-3xl font-semibold tracking-tight mt-2">
+                Managed Cloud SaaS or One-Time Self-Hosted License.
+              </h2>
+              <p className="text-sm text-[#52525B] mt-2">
+                Unlimited IT technicians on every paid plan. Pay per managed endpoint in the cloud,
+                or buy a perpetual self-hosted license once and run it on your own infrastructure.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex p-1 rounded-md border border-[#E6E5E0] bg-[#FAF9F7]">
+                <button
+                  type="button"
+                  onClick={() => setBillingMode('saas')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors ${
+                    billingMode === 'saas'
+                      ? 'bg-[#111113] text-white'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  Cloud SaaS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingMode('perpetual')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors ${
+                    billingMode === 'perpetual'
+                      ? 'bg-[#111113] text-white'
+                      : 'text-[#52525B] hover:text-[#111113]'
+                  }`}
+                >
+                  One-Time Self-Hosted
+                </button>
+              </div>
+
+              {billingMode === 'saas' && (
+                <button
+                  type="button"
+                  onClick={() => setAnnualBilling((v) => !v)}
+                  className="px-3 py-1.5 rounded-md border border-[#E6E5E0] bg-white text-xs font-mono text-[#3F3F46] hover:border-[#111113]"
+                >
+                  {annualBilling ? 'Annual (-20%)' : 'Monthly'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {billingMode === 'saas' ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {/* Starter Free */}
+              <div className="p-7 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7] flex flex-col justify-between">
+                <div>
+                  <div className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                    Starter
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight">$0</span>
+                    <span className="text-xs text-[#71717A]">/ forever</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    For small teams testing autonomous triage and remote support.
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Up to 15 enrolled endpoints</li>
+                    <li>Up to 2 IT technicians</li>
+                    <li>WebRTC remote desktop + Rust input sidecar</li>
+                    <li>Ticketing, Knowledge Base &amp; allowlisted diagnostics</li>
+                    <li>Bring your own Gemini API key (BYOK)</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#D4D3CE] bg-white text-xs font-medium text-[#111113] hover:border-[#111113] transition-colors"
+                >
+                  Start free
+                </button>
+              </div>
+
+              {/* Team Cloud */}
+              <div className="p-7 rounded-lg border-2 border-[#111113] bg-white flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs uppercase tracking-wider text-[#111113]">
+                      Team Cloud
+                    </span>
+                    <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#111113] text-white">
+                      Most popular
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                      ${annualBilling ? '3.20' : '4'}
+                    </span>
+                    <span className="text-xs text-[#71717A]">/ endpoint / month</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    Unlimited IT technicians. Minimum 25 endpoints (${annualBilling ? '80' : '100'}/mo).
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Autonomous Tier-1 AI Resolution (Gemini 2.5 Flash included)</li>
+                    <li>Hosted FixDesk server + managed Coturn TURN relays</li>
+                    <li>Two-way Microsoft Teams, Skype &amp; Slack bots</li>
+                    <li>Fleet device groups &amp; batch OS playbooks</li>
+                    <li>Session video recording, file transfer &amp; audit exports</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md bg-[#111113] text-white text-xs font-medium hover:bg-[#27272A] transition-colors"
+                >
+                  Create Team workspace
+                </button>
+              </div>
+
+              {/* Enterprise Cloud */}
+              <div className="p-7 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7] flex flex-col justify-between">
+                <div>
+                  <div className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                    Enterprise
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                      ${annualBilling ? '6.50' : '8'}
+                    </span>
+                    <span className="text-xs text-[#71717A]">/ endpoint / month</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    For regulated organizations and 250+ device fleets.
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Everything in Team Cloud</li>
+                    <li>OIDC PKCE SSO (Entra ID, Okta, Google) &amp; SCIM 2.0</li>
+                    <li>Jira Service Management &amp; ServiceNow sync</li>
+                    <li>Dedicated PostgreSQL + pgvector cluster</li>
+                    <li>Custom model routing (Gemini / Claude / OpenAI / Ollama)</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#D4D3CE] bg-white text-xs font-medium text-[#111113] hover:border-[#111113] transition-colors"
+                >
+                  Deploy Enterprise trial
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {/* SMB One-Time */}
+              <div className="p-7 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7] flex flex-col justify-between">
+                <div>
+                  <div className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                    SMB Perpetual
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">$1,499</span>
+                    <span className="text-xs text-[#71717A]">one-time</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    Own forever on your own server. Zero monthly seat tax.
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Up to 100 enrolled endpoints, unlimited technicians</li>
+                    <li>Docker Compose server + Coturn TURN + Rust agent</li>
+                    <li>Teams, Skype &amp; Slack bots + autonomous AI triage</li>
+                    <li>BYOK AI key (pay Google/OpenAI direct, $0 markup)</li>
+                    <li>12 months of updates included (optional 20%/yr renewal)</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#D4D3CE] bg-white text-xs font-medium text-[#111113] hover:border-[#111113] transition-colors"
+                >
+                  Start self-hosted evaluation
+                </button>
+              </div>
+
+              {/* Company Perpetual */}
+              <div className="p-7 rounded-lg border-2 border-[#111113] bg-white flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs uppercase tracking-wider text-[#111113]">
+                      Company Perpetual
+                    </span>
+                    <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#111113] text-white">
+                      Best value
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">$4,999</span>
+                    <span className="text-xs text-[#71717A]">one-time</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    Replaces $20k+/yr TeamViewer + RMM subscriptions in one purchase.
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Up to 500 enrolled endpoints, unlimited technicians</li>
+                    <li>OIDC SSO (Entra ID / Okta) + SCIM 2.0 provisioning</li>
+                    <li>Jira Service Management &amp; ServiceNow integrations</li>
+                    <li>Kubernetes + PostgreSQL + pgvector deployment kit</li>
+                    <li>12 months of updates + guided deployment onboarding</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md bg-[#111113] text-white text-xs font-medium hover:bg-[#27272A] transition-colors"
+                >
+                  Request Company license
+                </button>
+              </div>
+
+              {/* Air-Gapped Site License */}
+              <div className="p-7 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7] flex flex-col justify-between">
+                <div>
+                  <div className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+                    Site / Air-Gapped
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">$14,999</span>
+                    <span className="text-xs text-[#71717A]">one-time</span>
+                  </div>
+                  <p className="text-xs text-[#52525B] mt-2">
+                    For MSPs, banks, defense, and private on-prem networks.
+                  </p>
+                  <ul className="mt-6 space-y-2.5 text-xs text-[#27272A]">
+                    <li>Unlimited endpoints across multiple organizations</li>
+                    <li>Air-gapped local LLM / Ollama + offline vector RAG</li>
+                    <li>White-label branding &amp; custom signed Rust binaries</li>
+                    <li>Source-available escrow access</li>
+                    <li>Dedicated implementation engineer &amp; custom playbooks</li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#D4D3CE] bg-white text-xs font-medium text-[#111113] hover:border-[#111113] transition-colors"
+                >
+                  Contact for Site License
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

@@ -3,7 +3,22 @@
 @tailwind utilities;
 
 @layer base {
+  html,
   body {
-    @apply bg-slate-50 text-slate-800 antialiased;
+    @apply bg-[#FAF9F7] text-[#111113] antialiased selection:bg-[#111113] selection:text-white;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .dark body {
+    @apply bg-[#0B0B0D] text-[#F4F4F5] selection:bg-white selection:text-[#09090B];
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #D4D3CE transparent;
+  }
+
+  .dark * {
+    scrollbar-color: #27272A transparent;
   }
 }

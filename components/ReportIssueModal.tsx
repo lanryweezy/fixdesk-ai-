@@ -1,13 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Ticket, TicketStatus, AnalysisResult, ConversationResult, TicketAttachment } from '../types';
-import {
-  ComputerDesktopIcon,
-  BrainCircuit,
-  CheckCircleIcon,
-  XCircleIcon,
-  PaperClipIcon,
-  SpinnerIcon,
-} from './icons/Icons';
+import { PaperClipIcon, SpinnerIcon, XMarkIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import { backend } from '../services/backend';
 
@@ -216,7 +209,10 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   const handleAnswerSubmit = async () => {
     if (!userAnswer.trim()) return;
-    const nextHistory = [...conversationHistory, { role: 'user' as const, text: userAnswer.trim() }];
+    const nextHistory = [
+      ...conversationHistory,
+      { role: 'user' as const, text: userAnswer.trim() },
+    ];
     setConversationHistory(nextHistory);
     setStep('processing');
     const result = await backend.startConversation(
@@ -253,33 +249,29 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     switch (step) {
       case 'initial':
         return (
-          <>
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-primary/10">
-              <ComputerDesktopIcon className="h-6 w-6 text-brand-primary" aria-hidden="true" />
-            </div>
-            <div className="mt-3 text-center sm:mt-5">
-              <h3 className="text-lg font-semibold leading-6 text-gray-900">Report an Issue</h3>
-              <div className="mt-2">
-                <p className="text-sm text-gray-500">
-                  Describe your issue, then analyze directly or record your screen so FixDesk AI can diagnose it.
-                </p>
-              </div>
-            </div>
-            <div className="mt-4">
-              <textarea
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                rows={3}
-                className="w-full rounded-md border border-gray-300 p-2 shadow-sm focus:border-brand-primary focus:ring-brand-primary sm:text-sm text-slate-800"
-                placeholder="e.g., My VPN keeps disconnecting..."
-              />
+          <div className="space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Report an Issue
+              </h3>
+              <p className="text-xs text-[#71717A] mt-1">
+                Describe what went wrong. FixDesk AI will diagnose it and attempt a fix before escalating to IT.
+              </p>
             </div>
 
-            <div className="mt-4">
-              <label className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                <PaperClipIcon className="w-4 h-4" />
-                Attachments (Optional)
-              </label>
+            <textarea
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              rows={4}
+              className="w-full rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] p-3 text-xs text-[#111113] dark:text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-[#111113] dark:focus:border-white"
+              placeholder="e.g., My VPN keeps disconnecting..."
+            />
+
+            <div>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#71717A] mb-2">
+                <PaperClipIcon className="w-3.5 h-3.5" />
+                Attachments
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -287,219 +279,207 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {attachments.map((file, i) => (
                   <div
                     key={`${file.name}-${i}`}
-                    className="flex items-center gap-2 px-2 py-1 bg-slate-100 rounded text-xs font-medium text-slate-600 border border-slate-200"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#FAF9F7] dark:bg-[#18181B] rounded text-xs text-[#3F3F46] dark:text-[#D4D4D8] border border-[#E6E5E0] dark:border-[#26262B]"
                   >
-                    {file.name}
+                    <span className="truncate max-w-[160px]">{file.name}</span>
                     <button
                       type="button"
                       onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
-                      className="text-slate-400 hover:text-red-500"
+                      className="text-[#71717A] hover:text-red-600"
                     >
-                      <XCircleIcon className="w-3.5 h-3.5" />
+                      <XMarkIcon className="w-3 h-3" />
                     </button>
                   </div>
                 ))}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1 border border-dashed border-slate-300 rounded text-xs font-medium text-slate-500 hover:border-brand-primary hover:text-brand-primary transition-all"
+                  className="px-2.5 py-1 border border-dashed border-[#D4D4CE] dark:border-[#323238] rounded text-xs text-[#71717A] hover:border-[#111113] dark:hover:border-white hover:text-[#111113] dark:hover:text-white transition-colors"
                 >
-                  + Add File
+                  + Add file
                 </button>
               </div>
             </div>
 
-            <div className="mt-5 sm:mt-6 space-y-2">
+            <div className="pt-2 space-y-2">
               <button
                 type="button"
                 disabled={!prompt.trim()}
                 onClick={startRecording}
-                className="inline-flex w-full justify-center rounded-md bg-brand-primary px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-primary/90 disabled:bg-slate-300 disabled:cursor-not-allowed"
+                className="w-full py-2 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
               >
                 Start Screen Recording
               </button>
               <button
                 type="button"
                 disabled={!prompt.trim()}
-                onClick={handleAnalyzeWithoutVideo}
-                className="inline-flex w-full justify-center rounded-md bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={() => void handleAnalyzeWithoutVideo()}
+                className="w-full py-2 px-3 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 Continue Without Recording
               </button>
             </div>
-          </>
-        );
-      case 'recording':
-        return (
-          <>
-            <h3 className="text-lg font-semibold leading-6 text-gray-900 text-center">
-              Recording...
-            </h3>
-            <div className="mt-4 w-full aspect-video bg-black rounded-lg overflow-hidden flex items-center justify-center">
-              <video
-                ref={videoRef}
-                autoPlay
-                muted
-                className="w-full h-full object-contain bg-black"
-              ></video>
-            </div>
-            <div className="mt-5 sm:mt-6">
-              <button
-                type="button"
-                onClick={handleStopButtonClick}
-                className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-red-500"
-              >
-                Stop Recording &amp; Analyze
-              </button>
-            </div>
-          </>
-        );
-      case 'processing':
-        return (
-          <div className="text-center py-10">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-primary/10 animate-pulse">
-              <BrainCircuit className="h-7 w-7 text-brand-primary" />
-            </div>
-            <h3 className="mt-4 text-lg font-semibold leading-6 text-gray-900">
-              AI Analysis in Progress...
-            </h3>
-            <p className="mt-2 text-sm text-gray-500">
-              FixDesk AI is analyzing your report. This may take a moment.
-            </p>
           </div>
         );
+
+      case 'recording':
+        return (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-red-600" />
+              <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Recording Screen
+              </h3>
+            </div>
+            <div className="w-full aspect-video bg-black rounded-md overflow-hidden border border-[#26262B]">
+              <video ref={videoRef} autoPlay muted className="w-full h-full object-contain" />
+            </div>
+            <button
+              type="button"
+              onClick={handleStopButtonClick}
+              className="w-full py-2 px-3 rounded-md bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition-colors"
+            >
+              Stop Recording &amp; Analyze
+            </button>
+          </div>
+        );
+
+      case 'processing':
+        return (
+          <div className="py-10 text-center space-y-3">
+            <SpinnerIcon className="h-6 w-6 text-[#111113] dark:text-white mx-auto" />
+            <div>
+              <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                Analyzing issue...
+              </h3>
+              <p className="text-xs text-[#71717A] mt-1">
+                Checking Knowledge Base playbooks and diagnostic signals.
+              </p>
+            </div>
+          </div>
+        );
+
       case 'clarification':
         return (
-          <>
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-primary/10">
-              <BrainCircuit className="h-6 w-6 text-brand-primary" aria-hidden="true" />
+          <div className="space-y-4">
+            <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
+              Clarification Needed
+            </h3>
+            <div className="p-3.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-xs text-[#3F3F46] dark:text-[#D4D4D8]">
+              {clarificationQuestion}
             </div>
-            <div className="mt-3 text-center sm:mt-5">
-              <h3 className="text-lg font-semibold leading-6 text-gray-900">
-                Clarification Needed
-              </h3>
-              <div className="mt-4 text-sm text-gray-600 bg-slate-50 p-4 rounded-lg text-left">
-                <p className="font-semibold text-slate-700">FixDesk AI asks:</p>
-                <p>{clarificationQuestion}</p>
-              </div>
-            </div>
-            <div className="mt-4">
-              <textarea
-                value={userAnswer}
-                onChange={(e) => setUserAnswer(e.target.value)}
-                rows={3}
-                className="w-full rounded-md border border-gray-300 p-2 shadow-sm focus:border-brand-primary focus:ring-brand-primary sm:text-sm text-slate-800"
-                placeholder="Your answer..."
-              />
-            </div>
-            <div className="mt-5 sm:mt-6">
-              <button
-                type="button"
-                disabled={!userAnswer.trim()}
-                onClick={handleAnswerSubmit}
-                className="inline-flex w-full justify-center rounded-md bg-brand-primary px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-primary/90 disabled:bg-slate-300 disabled:cursor-not-allowed"
-              >
-                Submit Answer
-              </button>
-            </div>
-          </>
+            <textarea
+              value={userAnswer}
+              onChange={(e) => setUserAnswer(e.target.value)}
+              rows={3}
+              className="w-full rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] p-3 text-xs text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white"
+              placeholder="Your answer..."
+            />
+            <button
+              type="button"
+              disabled={!userAnswer.trim()}
+              onClick={() => void handleAnswerSubmit()}
+              className="w-full py-2 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
+            >
+              Submit Answer
+            </button>
+          </div>
         );
+
       case 'result': {
         if (!analysisResult) return null;
         const canAutoFix = Boolean(analysisResult.resolution);
         return (
-          <div className="text-center">
-            <div
-              className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${
-                canAutoFix ? 'bg-green-100' : 'bg-yellow-100'
-              }`}
-            >
-              {canAutoFix ? (
-                <CheckCircleIcon className="h-7 w-7 text-green-600" />
-              ) : (
-                <XCircleIcon className="h-7 w-7 text-yellow-600" />
-              )}
+          <div className="space-y-4">
+            <div>
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                {canAutoFix ? 'Suggested Fix Found' : 'Escalation Ready'}
+              </span>
+              <h3 className="text-base font-semibold text-[#111113] dark:text-[#F4F4F5] mt-0.5">
+                {analysisResult.title}
+              </h3>
             </div>
-            <h3 className="mt-4 text-lg font-semibold leading-6 text-gray-900">
-              {analysisResult.title}
-            </h3>
-            <div className="mt-2 text-sm text-gray-600 bg-slate-50 p-4 rounded-lg text-left">
-              <p className="font-semibold text-slate-700">AI Diagnosis:</p>
-              <p>{analysisResult.description}</p>
+
+            <div className="p-3.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-xs text-[#3F3F46] dark:text-[#D4D4D8] space-y-1">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                Diagnosis
+              </div>
+              <p className="leading-relaxed">{analysisResult.description}</p>
             </div>
+
             {canAutoFix && (
-              <div className="mt-4 text-sm text-green-700 bg-green-50 p-4 rounded-lg text-left">
-                <p className="font-semibold">Suggested Fix:</p>
-                <p>{analysisResult.resolution}</p>
+              <div className="p-3.5 rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/20 text-xs text-emerald-950 dark:text-emerald-200 space-y-1">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  Recommended Fix
+                </div>
+                <p className="leading-relaxed">{analysisResult.resolution}</p>
               </div>
             )}
+
             {role === 'admin' &&
               analysisResult.suggestedScript &&
               analysisResult.suggestedScript.length > 0 && (
-                <div className="mt-4 text-sm text-orange-700 bg-orange-50 p-4 rounded-lg text-left">
-                  <p className="font-semibold">Suggested Diagnostic Commands (Admin Only):</p>
-                  <div className="mt-2 text-xs bg-black/10 p-2 rounded font-mono space-y-1">
+                <div className="p-3.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-2.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Diagnostic Commands (Admin)
+                  </div>
+                  <div className="bg-[#0E0E11] text-[#D4D4D8] p-2.5 rounded font-mono text-[11px] space-y-1">
                     {analysisResult.suggestedScript.map((command, index) => (
-                      <p key={index} className="whitespace-pre-wrap">{`> ${command}`}</p>
+                      <div key={index} className="whitespace-pre-wrap">{`$ ${command}`}</div>
                     ))}
                   </div>
                   <button
                     type="button"
-                    onClick={handleExecuteCommand}
+                    onClick={() => void handleExecuteCommand()}
                     disabled={isExecutingCommand}
-                    className="mt-3 w-full flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-semibold py-2 px-3 rounded-lg shadow-sm transition-all disabled:bg-gray-400"
+                    className="w-full py-1.5 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium inline-flex items-center justify-center gap-2 disabled:opacity-40"
                   >
-                    {isExecutingCommand ? (
-                      <>
-                        <SpinnerIcon className="w-4 h-4 animate-spin" />
-                        Running Diagnostics...
-                      </>
-                    ) : (
-                      'Run Safe Diagnostics'
-                    )}
+                    {isExecutingCommand && <SpinnerIcon className="w-3.5 h-3.5" />}
+                    {isExecutingCommand ? 'Running Diagnostics...' : 'Run Safe Diagnostics'}
                   </button>
                 </div>
               )}
 
             {executionLogs.length > 0 && (
-              <div className="mt-4 p-3 bg-slate-900 rounded-lg font-mono text-[10px] leading-tight max-h-[150px] overflow-y-auto text-left">
+              <div className="p-3 bg-[#0E0E11] rounded-md font-mono text-[11px] max-h-[140px] overflow-y-auto space-y-1">
                 {executionLogs.map((log, i) => (
                   <div
                     key={i}
-                    className={log.type === 'stderr' ? 'text-red-400' : 'text-green-400'}
+                    className={log.type === 'stderr' ? 'text-red-400' : 'text-[#D4D4D8]'}
                   >
-                    <span className="opacity-50">[{log.type.toUpperCase()}]</span> {log.content}
+                    [{log.type.toUpperCase()}] {log.content}
                   </div>
                 ))}
               </div>
             )}
-            <div className="mt-6 flex flex-col sm:flex-row-reverse gap-3">
+
+            <div className="pt-2 flex flex-col sm:flex-row-reverse gap-2">
               {canAutoFix ? (
                 <>
                   <button
                     type="button"
                     onClick={handleProblemSolved}
-                    className="inline-flex w-full justify-center rounded-md bg-green-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-500 sm:w-auto"
+                    className="px-4 py-2 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90"
                   >
-                    This Fixed It!
+                    This Fixed It
                   </button>
                   <button
                     type="button"
                     onClick={handleCreateTicket}
-                    className="inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:w-auto"
+                    className="px-4 py-2 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
                   >
-                    I Still Need Help
+                    Escalate to IT
                   </button>
                 </>
               ) : (
                 <button
                   type="button"
                   onClick={handleCreateTicket}
-                  className="inline-flex w-full justify-center rounded-md bg-brand-primary px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-primary/90"
+                  className="w-full py-2 px-4 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90"
                 >
                   Create Ticket &amp; Notify IT
                 </button>
@@ -514,21 +494,19 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   };
 
   return (
-    <div className="relative z-10" aria-labelledby="modal-title" role="dialog" aria-modal="true">
-      <div className="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity"></div>
-      <div className="fixed inset-0 z-10 w-screen overflow-y-auto">
-        <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
-          <div className="relative transform overflow-hidden rounded-lg bg-white px-4 pb-4 pt-5 text-left shadow-xl transition-all sm:my-8 sm:w-full sm:max-w-lg sm:p-6">
-            <div className="absolute right-0 top-0 hidden pr-4 pt-4 sm:block">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-md bg-white text-gray-400 hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-brand-primary focus:ring-offset-2"
-              >
-                <span className="sr-only">Close</span>
-                <XCircleIcon className="h-6 w-6" aria-hidden="true" />
-              </button>
-            </div>
+    <div className="relative z-50" aria-labelledby="modal-title" role="dialog" aria-modal="true">
+      <div className="fixed inset-0 bg-black/50 transition-opacity" onClick={onClose} />
+      <div className="fixed inset-0 z-10 w-screen overflow-y-auto pointer-events-none">
+        <div className="flex min-h-full items-center justify-center p-4">
+          <div className="pointer-events-auto relative w-full max-w-lg rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] p-6 shadow-xl">
+            <button
+              type="button"
+              onClick={onClose}
+              className="absolute right-4 top-4 p-1 rounded text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+            >
+              <span className="sr-only">Close</span>
+              <XMarkIcon className="h-4 w-4" aria-hidden="true" />
+            </button>
             {renderContent()}
           </div>
         </div>

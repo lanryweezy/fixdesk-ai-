@@ -27,7 +27,7 @@ import {
 } from './services/apiClient';
 import { backend, setActiveApiClient } from './services/backend';
 import { Ticket, Activity, Solution } from './types';
-import { BrainCircuit, ArrowUturnLeftIcon } from './components/icons/Icons';
+import { ArrowUturnLeftIcon } from './components/icons/Icons';
 
 export type Page =
   | 'dashboard'
@@ -323,22 +323,22 @@ export default function App() {
   const renderPage = () => {
     if (page === 'kb-article' && selectedSolution) {
       return (
-        <div className="max-w-4xl mx-auto">
+        <div className="max-w-4xl mx-auto space-y-5">
           <button
             onClick={handleBackToList}
-            className="flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-brand-primary mb-6 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] dark:hover:text-white transition-colors"
           >
-            <ArrowUturnLeftIcon className="w-5 h-5" />
+            <ArrowUturnLeftIcon className="w-3.5 h-3.5" />
             Back to Knowledge Base
           </button>
-          <Card className="p-8">
-            <div className="flex items-center gap-3 mb-6">
-              <BrainCircuit className="w-8 h-8 text-brand-primary" />
-              <h2 className="text-3xl font-bold text-slate-800 dark:text-slate-100">
+          <Card className="p-6 space-y-4">
+            <div className="pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
+              <span className="text-[11px] font-mono text-[#71717A]">{selectedSolution.id}</span>
+              <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5] mt-1">
                 {selectedSolution.problemDescription}
-              </h2>
+              </h1>
             </div>
-            <div className="prose dark:prose-invert max-w-none prose-indigo">
+            <div className="prose prose-sm dark:prose-invert max-w-none text-[#3F3F46] dark:text-[#D4D4D8]">
               <ReactMarkdown>{selectedSolution.solutionDescription}</ReactMarkdown>
             </div>
           </Card>
@@ -460,29 +460,33 @@ export default function App() {
   if (showOnboarding) {
     return (
       <div
-        className={`flex items-center justify-center h-screen font-sans ${
-          isDarkMode ? 'dark bg-slate-900' : 'bg-slate-100'
+        className={`flex items-center justify-center h-screen font-sans p-4 ${
+          isDarkMode ? 'dark bg-[#0B0B0D]' : 'bg-[#FAF9F7]'
         }`}
       >
-        <Card className="max-w-md w-full p-10 text-center shadow-2xl">
-          <BrainCircuit className="w-16 h-16 text-brand-primary mx-auto mb-6" />
-          <h1 className="text-3xl font-black text-slate-800 dark:text-slate-100 mb-2 tracking-tight">
-            Welcome to FixDesk AI
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 mb-8">
-            Add your Google AI Studio Gemini API key to enable AI triage and diagnostics, or continue in local mode.
-          </p>
+        <Card className="max-w-md w-full p-7 space-y-5">
+          <div>
+            <div className="w-8 h-8 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] font-mono text-sm font-semibold flex items-center justify-center mb-4">
+              F
+            </div>
+            <h1 className="text-lg font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5]">
+              Configure FixDesk AI
+            </h1>
+            <p className="text-xs text-[#71717A] mt-1 leading-relaxed">
+              Add your Google AI Studio Gemini API key to enable AI triage and diagnostics, or skip to continue in local mode.
+            </p>
+          </div>
 
-          <div className="space-y-4">
-            <div className="text-left">
-              <label className="block text-xs font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
                 Gemini API Key
               </label>
               <input
                 type="password"
                 value={onboardingKeyInput}
-                placeholder="Enter your Google AI Studio key"
-                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-brand-primary outline-none text-slate-800 dark:text-slate-100"
+                placeholder="Paste your Google AI Studio key"
+                className="w-full px-3 py-2 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md outline-none focus:border-[#111113] dark:focus:border-white text-[#111113] dark:text-[#F4F4F5]"
                 onChange={(e) => setOnboardingKeyInput(e.target.value)}
               />
             </div>
@@ -496,19 +500,19 @@ export default function App() {
                 setOnboardingKeyInput('');
                 await refreshSettings();
                 setShowOnboarding(false);
-                addToast('Gemini API key configured successfully', 'success');
+                addToast('Gemini API key configured', 'success');
               }}
               disabled={!onboardingKeyInput.trim()}
-              className="w-full py-3.5 bg-brand-primary text-white font-bold rounded-xl shadow-lg hover:opacity-90 transition-all disabled:opacity-50"
+              className="w-full py-2 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90 disabled:opacity-40"
             >
               Save Key &amp; Continue
             </button>
 
             <button
               onClick={() => setShowOnboarding(false)}
-              className="w-full py-3 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-sm"
+              className="w-full py-2 border border-[#E6E5E0] dark:border-[#26262B] text-[#52525B] dark:text-[#A1A1AA] text-xs font-medium rounded-md hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
             >
-              Skip for now (configure later in Settings)
+              Skip for now
             </button>
           </div>
         </Card>
@@ -519,7 +523,9 @@ export default function App() {
   return (
     <div
       className={`flex h-screen font-sans ${
-        isDarkMode ? 'dark bg-slate-900 text-slate-100' : 'bg-slate-100 text-slate-800'
+        isDarkMode
+          ? 'dark bg-[#0B0B0D] text-[#F4F4F5]'
+          : 'bg-[#FAF9F7] text-[#111113]'
       }`}
     >
       <Sidebar
@@ -542,20 +548,25 @@ export default function App() {
           organizationName={authSession?.organization.name}
           onSignOut={authSession ? handleSignOut : undefined}
         />
-        <main className="flex-1 overflow-y-auto p-8">{renderPage()}</main>
+        <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-8 lg:py-7">{renderPage()}</main>
       </div>
       <GlobalAssistant />
       {incomingRemoteRequest && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[110] p-4">
-          <Card className="max-w-md w-full p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">
-              Remote Support Request
-            </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-300 mt-2">
-              <span className="font-bold">{incomingRemoteRequest.technicianName}</span> is requesting
-              permission to view your screen to help resolve an IT issue.
-            </p>
-            <div className="mt-6 flex gap-3 justify-end">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[110] p-4">
+          <Card className="max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div>
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                Incoming Session Request
+              </span>
+              <h3 className="text-base font-semibold text-[#111113] dark:text-[#F4F4F5] mt-0.5">
+                Remote Support Permission
+              </h3>
+              <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-2 leading-relaxed">
+                <strong className="text-[#111113] dark:text-white">{incomingRemoteRequest.technicianName}</strong>{' '}
+                is requesting permission to view your screen. Control starts in view-only mode until you explicitly arm it.
+              </p>
+            </div>
+            <div className="flex gap-2 justify-end pt-2">
               <button
                 type="button"
                 onClick={() => {
@@ -567,7 +578,7 @@ export default function App() {
                   setIncomingRemoteRequest(null);
                   addToast('Remote support request declined', 'info');
                 }}
-                className="px-4 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] dark:hover:text-white"
               >
                 Decline
               </button>
@@ -583,7 +594,7 @@ export default function App() {
                   setPage('start-remote-session');
                   addToast('Remote support request accepted', 'success');
                 }}
-                className="px-4 py-2 text-xs font-bold rounded-lg bg-brand-primary text-white"
+                className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] hover:opacity-90"
               >
                 Allow Screen Share
               </button>

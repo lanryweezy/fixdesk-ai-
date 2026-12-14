@@ -5,10 +5,18 @@ import { useToast } from '../services/ToastContext';
 interface SaveSolutionModalProps {
   actions: RecordedAction[];
   onClose: () => void;
-  onSave: (solution: { problemDescription: string; solutionDescription: string; actions: RecordedAction[] }) => void;
+  onSave: (solution: {
+    problemDescription: string;
+    solutionDescription: string;
+    actions: RecordedAction[];
+  }) => void;
 }
 
-export const SaveSolutionModal: React.FC<SaveSolutionModalProps> = ({ actions, onClose, onSave }) => {
+export const SaveSolutionModal: React.FC<SaveSolutionModalProps> = ({
+  actions,
+  onClose,
+  onSave,
+}) => {
   const { addToast } = useToast();
   const [problemDescription, setProblemDescription] = useState('');
   const [solutionDescription, setSolutionDescription] = useState('');
@@ -27,60 +35,61 @@ export const SaveSolutionModal: React.FC<SaveSolutionModalProps> = ({ actions, o
   };
 
   return (
-    <div className="relative z-20" aria-labelledby="modal-title" role="dialog" aria-modal="true">
-      <div className="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity"></div>
-      <div className="fixed inset-0 z-10 w-screen overflow-y-auto">
-        <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
-          <div className="relative transform overflow-hidden rounded-lg bg-white px-4 pb-4 pt-5 text-left shadow-xl transition-all sm:my-8 sm:w-full sm:max-w-lg sm:p-6">
-            <h3 className="text-lg font-semibold leading-6 text-gray-900">Save Recorded Solution</h3>
-            <div className="mt-4 space-y-4">
-              <div>
-                <label htmlFor="problem" className="block text-sm font-medium text-gray-700">
-                  Problem Description
-                </label>
-                <input
-                  type="text"
-                  id="problem"
-                  value={problemDescription}
-                  onChange={(e) => setProblemDescription(e.target.value)}
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                  placeholder="e.g., VPN connection fails"
-                />
-              </div>
-              <div>
-                <label htmlFor="solution" className="block text-sm font-medium text-gray-700">
-                  Solution Description
-                </label>
-                <textarea
-                  id="solution"
-                  value={solutionDescription}
-                  onChange={(e) => setSolutionDescription(e.target.value)}
-                  rows={3}
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                  placeholder="e.g., Cleared VPN cache and re-entered credentials"
-                />
-              </div>
-              <div>
-                <p className="text-sm font-medium text-gray-700">Actions Recorded: {actions.length}</p>
-              </div>
-            </div>
-            <div className="mt-5 sm:mt-6 sm:grid sm:grid-flow-row-dense sm:grid-cols-2 sm:gap-3">
-              <button
-                type="button"
-                onClick={handleSave}
-                className="inline-flex w-full justify-center rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 sm:col-start-2"
-              >
-                Save Solution
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:col-start-1 sm:mt-0"
-              >
-                Cancel
-              </button>
-            </div>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true">
+      <div className="bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-lg p-6 w-full max-w-md space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
+            Save Recorded Playbook
+          </h3>
+          <p className="text-xs text-[#71717A] mt-0.5 font-mono">
+            {actions.length} recorded action(s)
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <div>
+            <label htmlFor="problem" className="block text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] mb-1">
+              Problem Summary
+            </label>
+            <input
+              type="text"
+              id="problem"
+              value={problemDescription}
+              onChange={(e) => setProblemDescription(e.target.value)}
+              className="w-full px-3 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white"
+              placeholder="e.g. VPN client fails after sleep"
+            />
           </div>
+          <div>
+            <label htmlFor="solution" className="block text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] mb-1">
+              Resolution Steps
+            </label>
+            <textarea
+              id="solution"
+              value={solutionDescription}
+              onChange={(e) => setSolutionDescription(e.target.value)}
+              rows={3}
+              className="w-full px-3 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none focus:border-[#111113] dark:focus:border-white resize-none"
+              placeholder="Describe the verified steps to resolve..."
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] dark:hover:text-white rounded-md"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="px-4 py-1.5 text-xs font-medium text-white dark:text-[#09090B] bg-[#111113] dark:bg-white rounded-md hover:opacity-90"
+          >
+            Save to KB
+          </button>
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import Peer from 'simple-peer';
 import { useToast } from '../services/ToastContext';
 import { SpinnerIcon } from './icons/Icons';
+import { Card } from './common/Card';
 import { getActiveApiClient } from '../services/apiClientRef';
 
 interface StartRemoteSessionProps {
@@ -44,7 +45,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
       .catch(() => {});
     const offKill = window.electronAPI?.onRemoteKillSwitch?.(() => {
       setDriverStatus((prev) => ({ ...prev, armed: false }));
-      addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote mouse/keyboard control disabled.', 'info');
+      addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote input control disabled.', 'info');
     });
     return () => {
       if (typeof offKill === 'function') offKill();
@@ -79,7 +80,6 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     };
   }, [apiClient, ticketId]);
 
-  // Standalone fallback polling
   useEffect(() => {
     if (isCloudMode || !ticketId || !offer || isConnected) return;
     const interval = setInterval(async () => {
@@ -110,7 +110,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     setDriverStatus(next);
     addToast(
       next.armed
-        ? 'Technician mouse/keyboard control enabled (press Ctrl+Shift+Esc anytime to revoke).'
+        ? 'Technician input control armed (press Ctrl+Shift+Esc anytime to revoke).'
         : 'Remote control disarmed (view-only mode).',
       'info'
     );
@@ -159,7 +159,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
         setOffer(offerStr);
         if (apiClient) {
           apiClient.sendRealtime('remote:signal', { ticketId, signal: data });
-          addToast('Screen share offer sent to IT support automatically', 'success');
+          addToast('Screen share offer sent to IT support', 'success');
         } else if (ticketId) {
           await window.electronAPI.upsertRemoteSession({
             ticketId,
@@ -241,143 +241,160 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   };
 
   return (
-    <div className="p-8 font-sans max-w-3xl mx-auto">
-      <h1 className="text-2xl font-bold mb-2 text-slate-800 dark:text-slate-100">
-        Start Remote Support Session
-      </h1>
-      <p className="text-sm text-slate-500 mb-6">
-        {isCloudMode
-          ? 'Your screen share offer is relayed automatically to your IT technician via the FixDesk Server.'
-          : 'Standalone mode: copy and exchange the WebRTC handshake strings manually.'}
-      </p>
-      {ticketId && (
-        <div className="mb-6 p-4 bg-blue-50 border-l-4 border-blue-400 text-blue-700 rounded-r-lg">
-          <p className="font-semibold">Session for Ticket: {ticketId}</p>
+    <div className="max-w-3xl mx-auto space-y-5">
+      <div className="pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5]">
+            Remote Support Session
+          </h1>
+          {ticketId && (
+            <span className="text-[11px] font-mono text-[#71717A] bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] px-1.5 py-0.5 rounded">
+              {ticketId}
+            </span>
+          )}
         </div>
-      )}
+        <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
+          {isCloudMode
+            ? 'Encrypted WebRTC stream signaled through your FixDesk server. Control stays view-only until you arm it.'
+            : 'Standalone mode: copy and exchange the WebRTC handshake strings manually.'}
+        </p>
+      </div>
 
       {!isConnected ? (
-        <div className="space-y-6">
-          <div className="space-y-3">
-            {screenSources.length > 1 && (
-              <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
-                  Select Display / Window to Share
-                </label>
-                <select
-                  value={selectedSourceId}
-                  onChange={(e) => setSelectedSourceId(e.target.value)}
-                  disabled={Boolean(offer)}
-                  className="px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  {screenSources.map((src) => (
-                    <option key={src.id} value={src.id}>
-                      {src.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+        <Card className="p-6 space-y-5">
+          {screenSources.length > 1 && (
+            <div>
+              <label className="block text-[11px] font-mono uppercase tracking-wider text-[#71717A] mb-1.5">
+                Display or Window
+              </label>
+              <select
+                value={selectedSourceId}
+                onChange={(e) => setSelectedSourceId(e.target.value)}
+                disabled={Boolean(offer)}
+                className="w-full max-w-sm px-3 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#111113] dark:text-[#F4F4F5] outline-none"
+              >
+                {screenSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
             <button
-              onClick={handleGenerateOffer}
+              onClick={() => void handleGenerateOffer()}
               disabled={Boolean(offer)}
-              className="bg-brand-primary hover:bg-brand-secondary text-white font-bold py-3 px-6 rounded-xl shadow-lg disabled:bg-slate-400"
+              className="px-4 py-2 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity"
             >
               Start Sharing Screen
             </button>
-
-            {offer && isCloudMode && (
-              <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <SpinnerIcon className="w-4 h-4 animate-spin text-amber-600" />
-                  <span className="text-xs font-semibold text-amber-700">
-                    Offer sent automatically. Waiting for technician to connect...
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStopSession}
-                  className="text-xs font-bold text-red-600 hover:underline"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-
-            {offer && !isCloudMode && !ticketId && (
-              <div className="mt-4">
-                <p className="text-sm text-slate-600">Copy this offer and send it to IT:</p>
-                <textarea
-                  readOnly
-                  value={offer}
-                  className="w-full h-32 p-2 mt-1 border rounded bg-slate-100 font-mono text-xs"
-                  onClick={(e) => (e.target as HTMLTextAreaElement).select()}
-                />
-              </div>
-            )}
+            <span className="text-[11px] text-[#71717A]">
+              Global kill switch: <code className="font-mono">Ctrl+Shift+Esc</code>
+            </span>
           </div>
 
-          {offer && !isCloudMode && !ticketId && (
-            <div>
-              <h2 className="text-lg font-semibold mb-1">Step 2: Paste Admin Answer</h2>
-              <textarea
-                value={answer}
-                onChange={(e) => setAnswer(e.target.value)}
-                className="w-full h-32 p-2 mt-1 border rounded font-mono text-xs"
-                placeholder="Paste the answer JSON here..."
-              />
+          {offer && isCloudMode && (
+            <div className="p-3.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-[#3F3F46] dark:text-[#D4D4D8]">
+                <SpinnerIcon className="w-3.5 h-3.5 text-[#71717A]" />
+                <span>Offer sent. Waiting for IT technician to accept...</span>
+              </div>
               <button
-                onClick={() => handleConnect()}
-                disabled={!answer}
-                className="mt-2 bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded disabled:bg-slate-400"
+                type="button"
+                onClick={handleStopSession}
+                className="text-xs font-medium text-red-600 hover:underline"
               >
-                Establish Connection
+                Cancel
               </button>
             </div>
           )}
-        </div>
+
+          {offer && !isCloudMode && !ticketId && (
+            <div className="space-y-4 pt-3 border-t border-[#E6E5E0] dark:border-[#26262B]">
+              <div>
+                <label className="block text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] mb-1">
+                  1. Copy Offer for Technician
+                </label>
+                <textarea
+                  readOnly
+                  value={offer}
+                  className="w-full h-28 p-2.5 border border-[#E6E5E0] dark:border-[#26262B] rounded-md bg-[#FAF9F7] dark:bg-[#18181B] font-mono text-[11px]"
+                  onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#3F3F46] dark:text-[#D4D4D8] mb-1">
+                  2. Paste Technician Answer
+                </label>
+                <textarea
+                  value={answer}
+                  onChange={(e) => setAnswer(e.target.value)}
+                  className="w-full h-28 p-2.5 border border-[#E6E5E0] dark:border-[#26262B] rounded-md bg-white dark:bg-[#18181B] font-mono text-[11px]"
+                  placeholder="Paste answer JSON..."
+                />
+                <button
+                  onClick={() => handleConnect()}
+                  disabled={!answer}
+                  className="mt-2 px-4 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md disabled:opacity-40"
+                >
+                  Establish Connection
+                </button>
+              </div>
+            </div>
+          )}
+        </Card>
       ) : (
-        <div className="p-6 bg-emerald-50 border-2 border-emerald-500 text-emerald-800 rounded-2xl space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="font-bold text-lg">Screen Share Active</h2>
-              <p className="text-sm">
-                An IT technician is viewing your screen. Press <code className="font-mono font-bold">Ctrl+Shift+Esc</code> or click Stop anytime to revoke control immediately.
-              </p>
+        <Card className="p-6 space-y-5 border-emerald-300 dark:border-emerald-900">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-1.5 w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                  Screen Share Active
+                </h2>
+                <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+                  Press <code className="font-mono">Ctrl+Shift+Esc</code> or click Stop anytime to end the session.
+                </p>
+              </div>
             </div>
             <button
               type="button"
               onClick={handleStopSession}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm shrink-0"
+              className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded-md shrink-0 self-start sm:self-center"
             >
-              Stop Sharing (Kill Switch)
+              Stop Sharing
             </button>
           </div>
-          <div className="pt-3 border-t border-emerald-200 flex items-center justify-between gap-4">
+
+          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs">
-              <p className="font-bold">
-                Input Driver: {driverStatus.name} ({driverStatus.available ? 'Ready' : 'View-Only'})
+              <p className="font-medium text-[#111113] dark:text-[#F4F4F5]">
+                Input Driver: <span className="font-mono">{driverStatus.name}</span> (
+                {driverStatus.available ? 'Ready' : 'View-Only'})
               </p>
-              <p className="text-emerald-700">
+              <p className="text-[#71717A] mt-0.5">
                 {driverStatus.armed
                   ? 'Mouse and keyboard control is ARMED for the connected technician.'
-                  : 'Currently view-only. Toggle to grant mouse/keyboard input control.'}
+                  : 'View-only mode. Grant consent to allow remote mouse and keyboard input.'}
               </p>
             </div>
             <button
               type="button"
               disabled={!driverStatus.available}
               onClick={() => void handleToggleRemoteControl()}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-50 ${
+              className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors disabled:opacity-40 shrink-0 ${
                 driverStatus.armed
                   ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  : 'bg-[#111113] dark:bg-white text-white dark:text-[#09090B]'
               }`}
             >
-              {driverStatus.armed ? 'Revoke Input Control' : 'Allow Mouse & Keyboard Control'}
+              {driverStatus.armed ? 'Revoke Input Control' : 'Allow Input Control'}
             </button>
           </div>
-          <div className="pt-3 border-t border-emerald-200 flex items-center justify-between gap-3 flex-wrap">
+
+          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
@@ -403,9 +420,9 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-1.5 bg-white text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold hover:bg-emerald-100"
+                className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
               >
-                Send File to Technician
+                Send file
               </button>
               <button
                 type="button"
@@ -421,20 +438,21 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
                     addToast('Clipboard permission unavailable', 'error');
                   }
                 }}
-                className="px-3 py-1.5 bg-white text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold hover:bg-emerald-100"
+                className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
               >
-                Push Clipboard
+                Push clipboard
               </button>
             </div>
+
             {receivedFiles.length > 0 && (
               <div className="flex items-center gap-2 flex-wrap text-xs">
-                <span className="font-bold">From IT:</span>
+                <span className="text-[#71717A]">From IT:</span>
                 {receivedFiles.map((f, i) => (
                   <a
                     key={i}
                     href={f.dataUrl}
                     download={f.name}
-                    className="underline font-semibold"
+                    className="underline text-[#111113] dark:text-white font-medium"
                   >
                     {f.name}
                   </a>
@@ -442,7 +460,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
               </div>
             )}
           </div>
-        </div>
+        </Card>
       )}
     </div>
   );

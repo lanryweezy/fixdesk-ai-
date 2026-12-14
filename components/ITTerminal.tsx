@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Card } from './common/Card';
 
 interface ITTerminalProps {
   platform?: string;
@@ -19,66 +18,66 @@ export const ITTerminal: React.FC<ITTerminalProps> = ({ platform = 'win32' }) =>
       isWindows
         ? [
             {
-              name: 'Network Health Check',
+              name: 'Network Reachability',
               cmd: 'ping -n 4 1.1.1.1',
-              description: 'Checks internet reachability (4 ICMP packets)',
+              description: 'Verify outbound connectivity (4 ICMP probes)',
             },
             {
               name: 'IP Configuration',
               cmd: 'ipconfig /all',
-              description: 'Displays network adapters and DNS servers',
+              description: 'Inspect adapters, gateway, and DNS resolvers',
             },
             {
-              name: 'Active Connections',
+              name: 'Active Sockets',
               cmd: 'netstat -an',
-              description: 'Lists active network ports and sockets',
+              description: 'List open ports and active TCP/UDP connections',
             },
             {
               name: 'Running Processes',
               cmd: 'tasklist',
-              description: 'Lists currently running Windows processes',
+              description: 'Enumerate active Windows processes',
             },
             {
-              name: 'DNS Lookup',
+              name: 'DNS Resolution',
               cmd: 'nslookup google.com',
-              description: 'Verifies DNS resolution',
+              description: 'Check name server resolution',
             },
             {
-              name: 'Current User',
+              name: 'Current Principal',
               cmd: 'whoami',
-              description: 'Shows current Windows account',
+              description: 'Print active OS user account',
             },
           ]
         : [
             {
-              name: 'Network Health Check',
+              name: 'Network Reachability',
               cmd: 'ping -c 4 1.1.1.1',
-              description: 'Checks internet reachability',
+              description: 'Verify outbound connectivity',
             },
             {
               name: 'System Uptime',
               cmd: 'uptime',
-              description: 'Shows system uptime and load averages',
+              description: 'Inspect uptime and load averages',
             },
             {
-              name: 'Disk Space',
+              name: 'Disk Usage',
               cmd: 'df -h',
-              description: 'Shows mounted filesystem disk usage',
+              description: 'Check mounted filesystem capacity',
             },
             {
-              name: 'Network Routes',
+              name: 'Routing Table',
               cmd: 'netstat -nr',
-              description: 'Displays routing tables',
+              description: 'Display active network routes',
             },
             {
-              name: 'DNS Lookup',
+              name: 'DNS Resolution',
               cmd: 'nslookup google.com',
-              description: 'Verifies DNS resolution',
+              description: 'Check name server resolution',
             },
             {
-              name: 'Current User',
+              name: 'Current Principal',
               cmd: 'whoami',
-              description: 'Shows the current logged-in user',
+              description: 'Print active OS user account',
             },
           ],
     [isWindows]
@@ -112,98 +111,111 @@ export const ITTerminal: React.FC<ITTerminalProps> = ({ platform = 'win32' }) =>
   };
 
   return (
-    <Card className="flex flex-col h-[500px] bg-slate-950 border-slate-800 text-green-500 font-mono text-sm overflow-hidden relative">
-      <div className="flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-slate-800">
-        <div className="flex items-center gap-2">
-          <div className="flex gap-1.5">
-            <div className="w-3 h-3 rounded-full bg-red-500/20 border border-red-500/50"></div>
-            <div className="w-3 h-3 rounded-full bg-yellow-500/20 border border-yellow-500/50"></div>
-            <div className="w-3 h-3 rounded-full bg-green-500/20 border border-green-500/50"></div>
-          </div>
-          <span className="text-slate-400 text-xs font-bold uppercase tracking-widest ml-2">
-            Diagnostic IT Terminal ({platform})
+    <div className="flex flex-col h-[380px] rounded-lg bg-[#0E0E11] border border-[#26262B] text-[#E4E4E7] font-mono text-xs overflow-hidden relative">
+      <div className="flex items-center justify-between px-4 py-2.5 bg-[#131316] border-b border-[#26262B]">
+        <div className="flex items-center gap-2.5">
+          <span className="text-[11px] font-medium text-[#F4F4F5]">Diagnostic Shell</span>
+          <span className="text-[10px] text-[#71717A] border border-[#26262B] px-1.5 py-0.5 rounded">
+            {platform}
+          </span>
+          <span className="hidden sm:inline text-[10px] text-[#71717A]">
+            allowlisted binaries only
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setIsScriptLibraryOpen(!isScriptLibraryOpen)}
-          className="text-[10px] font-bold text-slate-400 hover:text-white bg-slate-800 px-2 py-1 rounded transition-colors flex items-center gap-1"
-        >
-          Script Library
-        </button>
+        <div className="flex items-center gap-2">
+          {history.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHistory([])}
+              className="text-[11px] text-[#71717A] hover:text-white px-2 py-1 rounded transition-colors"
+            >
+              Clear
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsScriptLibraryOpen(!isScriptLibraryOpen)}
+            className="text-[11px] text-[#D4D4D8] hover:text-white bg-[#1D1D21] border border-[#2E2E35] px-2.5 py-1 rounded transition-colors"
+          >
+            Runbooks
+          </button>
+        </div>
       </div>
 
       {isScriptLibraryOpen && (
-        <div className="absolute top-10 right-4 w-72 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-20">
-          <div className="p-3 border-b border-slate-700 flex justify-between items-center">
-            <span className="text-[10px] font-black text-slate-500 uppercase">
-              Pre-Approved Diagnostics
+        <div className="absolute top-11 right-3 w-72 bg-[#131316] border border-[#2E2E35] rounded-md shadow-lg z-20">
+          <div className="px-3 py-2 border-b border-[#26262B] flex justify-between items-center">
+            <span className="text-[10px] uppercase tracking-wider text-[#71717A]">
+              Allowlisted Diagnostics
             </span>
             <button
               type="button"
               onClick={() => setIsScriptLibraryOpen(false)}
-              className="text-slate-500 hover:text-white text-xs"
+              className="text-[#71717A] hover:text-white text-[11px]"
             >
               Close
             </button>
           </div>
-          <div className="max-h-60 overflow-y-auto p-1">
+          <div className="max-h-60 overflow-y-auto p-1 divide-y divide-[#1E1E22]">
             {scriptLibrary.map((script, i) => (
               <button
                 type="button"
                 key={i}
                 onClick={() => handleRunScript(script.cmd)}
-                className="w-full text-left p-2 hover:bg-slate-800 rounded transition-colors group"
+                className="w-full text-left px-2.5 py-2 hover:bg-[#1D1D21] transition-colors"
               >
-                <div className="text-xs font-bold text-slate-300 group-hover:text-brand-primary">
-                  {script.name}
-                </div>
-                <div className="text-[10px] text-slate-500 truncate">{script.description}</div>
+                <div className="text-xs text-[#F4F4F5] font-medium">{script.name}</div>
+                <div className="text-[10px] text-[#71717A] truncate mt-0.5">{script.cmd}</div>
               </button>
             ))}
           </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-2">
-        <div className="text-slate-500 mb-4">
-          # FixDesk Diagnostic Shell (no shell interpolation; allowlisted binaries only)
-          <br />
-          # Platform: {platform}
+      <div className="flex-1 overflow-y-auto p-4 space-y-3 leading-relaxed">
+        <div className="text-[#71717A]">
+          # FixDesk diagnostic shell ({platform}) - direct exec without shell interpolation
         </div>
         {history.map((entry, i) => (
           <div key={i} className="space-y-1">
             <div className="flex gap-2">
-              <span className="text-blue-400 font-bold">admin@fixdesk:~$</span>
+              <span className="text-[#71717A] select-none">$</span>
               <span className="text-white">{entry.cmd}</span>
             </div>
             {entry.output && (
-              <div className="text-slate-300 whitespace-pre-wrap pl-4">{entry.output}</div>
+              <pre className="text-[#D4D4D8] whitespace-pre-wrap pl-4 font-mono text-[11px]">
+                {entry.output}
+              </pre>
             )}
             {entry.error && (
-              <div className="text-red-400 whitespace-pre-wrap pl-4 italic">{entry.error}</div>
+              <pre className="text-red-400 whitespace-pre-wrap pl-4 font-mono text-[11px]">
+                {entry.error}
+              </pre>
             )}
           </div>
         ))}
         {isLoading && (
-          <div className="flex gap-2 animate-pulse">
-            <span className="text-blue-400 font-bold">admin@fixdesk:~$</span>
-            <span className="w-2 h-4 bg-green-500"></span>
+          <div className="flex items-center gap-2 text-[#71717A]">
+            <span>$</span>
+            <span>running...</span>
           </div>
         )}
         <div ref={bottomRef} />
       </div>
 
-      <form onSubmit={handleExecute} className="p-4 bg-slate-900/50 border-t border-slate-800 flex gap-2">
-        <span className="text-blue-400 font-bold">admin@fixdesk:~$</span>
+      <form
+        onSubmit={handleExecute}
+        className="px-4 py-2.5 bg-[#131316] border-t border-[#26262B] flex items-center gap-2"
+      >
+        <span className="text-[#71717A] select-none">$</span>
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          className="flex-1 bg-transparent border-none outline-none text-white font-mono"
-          placeholder="Enter allowlisted diagnostic command..."
+          className="flex-1 bg-transparent border-none outline-none text-white placeholder-[#52525B] font-mono text-xs"
+          placeholder="Enter allowlisted diagnostic command (e.g. whoami, ipconfig /all)..."
         />
       </form>
-    </Card>
+    </div>
   );
 };

@@ -9,6 +9,7 @@ import {
   UserGroupIcon,
   Cog8ToothIcon,
   BoltIcon,
+  PlusIcon,
 } from './icons/Icons';
 import { Ticket, TicketStatus } from '../types';
 
@@ -24,18 +25,17 @@ interface SidebarProps {
 }
 
 const navItems = [
-  { name: 'Dashboard', icon: ChartBarIcon, page: 'dashboard' as Page, roles: ['admin'] },
+  { name: 'Overview', icon: ChartBarIcon, page: 'dashboard' as Page, roles: ['admin'] },
   { name: 'Tickets', icon: TicketIcon, page: 'tickets' as Page, roles: ['staff', 'admin'] },
   { name: 'Knowledge Base', icon: BrainCircuit, page: 'knowledge-base' as Page, roles: ['staff', 'admin'] },
   { name: 'Remote Support', icon: UserGroupIcon, page: 'start-remote-session' as Page, roles: ['staff'] },
-  { name: 'Settings', icon: Cog8ToothIcon, page: 'settings' as Page, roles: ['staff', 'admin'] },
 ];
 
 const adminNavItems = [
   { name: 'Fleet Devices', icon: ComputerDesktopIcon, page: 'devices' as Page },
-  { name: 'Remote Control', icon: UserGroupIcon, page: 'remote' as Page },
-  { name: 'Automation Rules', icon: BoltIcon, page: 'automation-rules' as Page },
-  { name: 'Security & Audit', icon: ShieldCheckIcon, page: 'security-center' as Page },
+  { name: 'Remote Viewer', icon: UserGroupIcon, page: 'remote' as Page },
+  { name: 'Automation', icon: BoltIcon, page: 'automation-rules' as Page },
+  { name: 'Audit Log', icon: ShieldCheckIcon, page: 'security-center' as Page },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -55,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       t.status !== TicketStatus.AI_RESOLVED &&
       t.status !== TicketStatus.SELF_HEALED
   ).length;
+
   const staffActiveCount = tickets.filter(
     (t) =>
       t.reportedBy === userName &&
@@ -63,24 +64,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
       t.status !== TicketStatus.SELF_HEALED
   ).length;
 
+  const linkClass = (active: boolean) =>
+    `flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
+      active
+        ? 'bg-[#ECECE7] dark:bg-white/10 text-[#09090B] dark:text-white'
+        : 'text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F3F2EE] dark:hover:bg-white/5 hover:text-[#111113] dark:hover:text-white'
+    }`;
+
   return (
-    <div className="w-64 bg-white dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 flex flex-col p-4">
-      <div className="flex items-center gap-2 px-2 mb-8">
-        <BrainCircuit className="h-8 w-8 text-brand-primary" />
-        <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100">FixDesk AI</h1>
+    <aside className="w-[232px] shrink-0 bg-[#F7F6F3] dark:bg-[#101012] border-r border-[#E6E5E0] dark:border-[#26262B] flex flex-col">
+      {/* Brand Row */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-[#E6E5E0] dark:border-[#26262B]">
+        <div className="flex items-center gap-2">
+          <div className="w-5 h-5 bg-[#111113] dark:bg-white rounded-sm flex items-center justify-center text-white dark:text-[#09090B] font-mono text-[11px] font-bold">
+            F
+          </div>
+          <span className="font-semibold tracking-tight text-sm text-[#09090B] dark:text-white">
+            FixDesk
+          </span>
+        </div>
+        <span className="font-mono text-[10px] text-[#71717A] uppercase">
+          {role === 'admin' ? 'IT Ops' : 'Portal'}
+        </span>
       </div>
 
-      <nav className="flex-1 flex flex-col justify-between">
-        <div>
-          <button
-            onClick={onReportIssue}
-            className="w-full flex items-center justify-center gap-2 bg-brand-primary hover:bg-brand-secondary text-white font-bold py-3 px-4 rounded-xl shadow-lg shadow-brand-primary/25 transition-all duration-300 active:scale-95"
-          >
-            <ComputerDesktopIcon className="w-5 h-5" />
-            Report an Issue
-          </button>
+      {/* Primary Action */}
+      <div className="p-3">
+        <button
+          type="button"
+          onClick={onReportIssue}
+          className="w-full flex items-center justify-center gap-1.5 bg-[#111113] dark:bg-white hover:bg-[#27272A] dark:hover:bg-[#E4E4E7] text-white dark:text-[#09090B] text-xs font-medium py-2 px-3 rounded-md transition-colors"
+        >
+          <PlusIcon className="w-3.5 h-3.5" />
+          New Ticket
+        </button>
+      </div>
 
-          <ul className="mt-8 space-y-2">
+      {/* Navigation */}
+      <nav className="flex-1 px-3 py-1 space-y-5 overflow-y-auto">
+        <div>
+          <p className="px-2.5 mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+            Workspace
+          </p>
+          <ul className="space-y-0.5">
             {navItems
               .filter((item) => item.roles.includes(role))
               .map((item) => (
@@ -91,22 +117,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.preventDefault();
                       setPage(item.page);
                     }}
-                    className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 ${
-                      currentPage === item.page
-                        ? 'bg-brand-primary/10 text-brand-primary'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
+                    className={linkClass(currentPage === item.page)}
                   >
-                    <item.icon className="w-5 h-5" />
-                    <span className="flex-1">{item.name}</span>
+                    <item.icon className="w-4 h-4 shrink-0 opacity-75" />
+                    <span className="flex-1 truncate">{item.name}</span>
                     {item.page === 'tickets' && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          currentPage === 'tickets'
-                            ? 'bg-brand-primary text-white'
-                            : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white dark:bg-[#1C1C21] border border-[#E6E5E0] dark:border-[#2C2C33] text-[#52525B] dark:text-[#D4D4D8]">
                         {role === 'admin' ? unassignedCount : staffActiveCount}
                       </span>
                     )}
@@ -114,72 +130,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </li>
               ))}
           </ul>
-
-          {role === 'admin' && (
-            <div className="mt-8">
-              <p className="px-3 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Admin Tools
-              </p>
-              <ul className="mt-2 space-y-2">
-                {adminNavItems.map((item) => (
-                  <li key={item.page}>
-                    <a
-                      href="#"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        setPage(item.page);
-                      }}
-                      className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 ${
-                        currentPage === item.page
-                          ? 'bg-brand-primary/10 text-brand-primary'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <item.icon className="w-5 h-5" />
-                      {item.name}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
 
-        <div className="space-y-4">
-          {onRoleToggle ? (
-            <button
-              onClick={onRoleToggle}
-              className="w-full flex items-center justify-between px-4 py-2 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors group"
-            >
-              <div className="flex items-center gap-2">
-                <div
-                  className={`w-2 h-2 rounded-full ${role === 'admin' ? 'bg-red-500' : 'bg-green-500'}`}
-                ></div>
-                <span className="text-sm font-medium text-slate-700 dark:text-slate-200 capitalize">
-                  {role} Mode
-                </span>
-              </div>
-              <span className="text-xs text-slate-400 group-hover:text-brand-primary">Switch</span>
-            </button>
-          ) : (
-            <div className="w-full flex items-center justify-between px-4 py-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg">
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
-                <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                  {isCloudMode ? 'Server Synced' : 'Local Mode'}
-                </span>
-              </div>
-              <span className="text-[10px] uppercase font-bold text-emerald-600">{role}</span>
-            </div>
-          )}
-
-          <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-lg text-center">
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Having trouble? Our AI is here to help you get back on track, fast.
+        {role === 'admin' && (
+          <div>
+            <p className="px-2.5 mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              Operations
             </p>
+            <ul className="space-y-0.5">
+              {adminNavItems.map((item) => (
+                <li key={item.page}>
+                  <a
+                    href="#"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPage(item.page);
+                    }}
+                    className={linkClass(currentPage === item.page)}
+                  >
+                    <item.icon className="w-4 h-4 shrink-0 opacity-75" />
+                    <span className="truncate">{item.name}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
           </div>
+        )}
+
+        <div>
+          <p className="px-2.5 mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+            System
+          </p>
+          <ul className="space-y-0.5">
+            <li>
+              <a
+                href="#"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setPage('settings');
+                }}
+                className={linkClass(currentPage === 'settings')}
+              >
+                <Cog8ToothIcon className="w-4 h-4 shrink-0 opacity-75" />
+                <span>Settings</span>
+              </a>
+            </li>
+          </ul>
         </div>
       </nav>
-    </div>
+
+      {/* Bottom Status */}
+      <div className="p-3 border-t border-[#E6E5E0] dark:border-[#26262B]">
+        {onRoleToggle ? (
+          <button
+            type="button"
+            onClick={onRoleToggle}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 bg-white dark:bg-[#16161A] border border-[#E6E5E0] dark:border-[#26262B] hover:border-[#111113] rounded-md transition-colors text-xs"
+          >
+            <span className="flex items-center gap-2 font-medium text-[#27272A] dark:text-[#E4E4E7] capitalize">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${role === 'admin' ? 'bg-amber-500' : 'bg-emerald-500'}`}
+              />
+              {role} view
+            </span>
+            <span className="font-mono text-[10px] text-[#71717A]">Switch</span>
+          </button>
+        ) : (
+          <div className="w-full flex items-center justify-between px-2.5 py-1.5 bg-white dark:bg-[#16161A] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs">
+            <span className="flex items-center gap-2 font-medium text-[#27272A] dark:text-[#E4E4E7]">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              {isCloudMode ? 'Live sync' : 'Local'}
+            </span>
+            <span className="font-mono text-[10px] uppercase text-[#71717A]">{role}</span>
+          </div>
+        )}
+      </div>
+    </aside>
   );
 };

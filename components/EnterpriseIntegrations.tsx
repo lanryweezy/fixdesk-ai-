@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from './common/Card';
-import { ShieldCheckIcon, BoltIcon, TrashIcon, PlusIcon } from './icons/Icons';
+import { TrashIcon, PlusIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import type { FixDeskApiClient } from '../services/apiClient';
 
@@ -15,7 +15,6 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
 }) => {
   const { addToast } = useToast();
 
-  // OIDC SSO state
   const [issuerUrl, setIssuerUrl] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
@@ -23,11 +22,12 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [scimToken, setScimToken] = useState<string | null>(null);
 
-  // Outbound integrations state
   const [integrations, setIntegrations] = useState<
     Array<{ id: string; type: string; name: string; endpointUrl: string; enabled: boolean }>
   >([]);
-  const [intType, setIntType] = useState<'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook'>('slack');
+  const [intType, setIntType] = useState<'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook'>(
+    'slack'
+  );
   const [intName, setIntName] = useState('');
   const [intUrl, setIntUrl] = useState('');
   const [intSecret, setIntSecret] = useState('');
@@ -78,7 +78,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
     if (!issuerUrl.trim()) return;
     try {
       const res = await apiClient.discoverSso(issuerUrl.trim());
-      if (res.ok) addToast('OIDC discovery verified successfully', 'success');
+      if (res.ok) addToast('OIDC discovery verified', 'success');
       else addToast(res.error || 'Discovery failed', 'error');
     } catch (err) {
       addToast((err as Error).message, 'error');
@@ -89,7 +89,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
     try {
       const res = await apiClient.rotateScimToken();
       setScimToken(res.scimToken);
-      addToast('New SCIM 2.0 bearer token generated (copy now)', 'success');
+      addToast('New SCIM 2.0 bearer token generated', 'success');
     } catch (err) {
       addToast((err as Error).message, 'error');
     }
@@ -109,7 +109,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
       setIntName('');
       setIntUrl('');
       setIntSecret('');
-      addToast(`Integration "${created.name}" connected`, 'success');
+      addToast(`Connected ${created.name}`, 'success');
     } catch (err) {
       addToast((err as Error).message, 'error');
     }
@@ -126,17 +126,17 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
   return (
     <div className="space-y-6">
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <ShieldCheckIcon className="w-5 h-5 text-brand-primary" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">
-            Enterprise Identity: OIDC SSO &amp; SCIM 2.0 Directory Sync
-          </h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Identity: OIDC SSO &amp; SCIM 2.0
+          </h2>
         </div>
-        <div className="p-6 space-y-6">
+
+        <div className="p-5 space-y-5">
           <form onSubmit={handleSaveSso} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
+                <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
                   OIDC Issuer URL (Entra ID / Okta / Google)
                 </label>
                 <input
@@ -145,11 +145,11 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
                   value={issuerUrl}
                   onChange={(e) => setIssuerUrl(e.target.value)}
                   placeholder="https://login.microsoftonline.com/<tenant>/v2.0"
-                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
+                <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
                   Client ID
                 </label>
                 <input
@@ -158,115 +158,120 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
                   value={clientId}
                   onChange={(e) => setClientId(e.target.value)}
                   placeholder="oidc-client-id"
-                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
+                <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
                   Client Secret (Optional for PKCE)
                 </label>
                 <input
                   type="password"
                   value={clientSecret}
                   onChange={(e) => setClientSecret(e.target.value)}
-                  placeholder="Leave blank to keep existing secret"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-3 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
-                  Allowed Email Domains (comma-separated)
+                <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                  Allowed Email Domains
                 </label>
                 <input
                   type="text"
                   value={allowedDomains}
                   onChange={(e) => setAllowedDomains(e.target.value)}
                   placeholder="acme.com, subsidiary.com"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-[#3F3F46] dark:text-[#D4D4D8]">
                 <input
                   type="checkbox"
                   checked={ssoEnabled}
                   onChange={(e) => setSsoEnabled(e.target.checked)}
+                  className="accent-[#111113]"
                 />
                 Enable OIDC SSO for this organization
               </label>
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={handleTestDiscovery}
-                  className="px-3 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  onClick={() => void handleTestDiscovery()}
+                  className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
                 >
-                  Test Discovery
+                  Test discovery
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-bold rounded-lg bg-brand-primary text-white"
+                  className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] hover:opacity-90"
                 >
-                  Save SSO Config
+                  Save SSO
                 </button>
               </div>
             </div>
           </form>
 
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="text-xs">
-              <p className="font-bold text-slate-700 dark:text-slate-200">
+          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="text-xs min-w-0">
+              <p className="font-medium text-[#111113] dark:text-[#F4F4F5]">
                 SCIM 2.0 Provisioning Endpoint
               </p>
-              <code className="block mt-1 font-mono text-[11px] text-slate-500">
+              <code className="block mt-1 font-mono text-[11px] text-[#71717A] break-all">
                 {apiClient.getServerUrl()}/scim/v2/Users
               </code>
               {scimToken && (
-                <code className="block mt-2 p-2 rounded bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[11px] break-all">
+                <code className="block mt-2 p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 font-mono text-[11px] break-all">
                   Bearer {scimToken}
                 </code>
               )}
             </div>
             <button
               type="button"
-              onClick={handleRotateScim}
-              className="px-3 py-2 bg-slate-800 text-white text-xs font-bold rounded-lg hover:bg-slate-700 self-start"
+              onClick={() => void handleRotateScim()}
+              className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24] shrink-0 self-start"
             >
-              Generate SCIM Bearer Token
+              Generate SCIM token
             </button>
           </div>
         </div>
       </Card>
 
       <Card className="p-0 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center gap-3">
-          <BoltIcon className="w-5 h-5 text-brand-primary" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-100">
-            ITSM &amp; ChatOps Integrations (Slack, Teams, Jira, ServiceNow, Webhooks)
-          </h3>
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Outbound ITSM &amp; ChatOps Webhooks
+          </h2>
         </div>
-        <div className="p-6 space-y-4">
+
+        <div className="p-5 space-y-4">
           {integrations.length > 0 && (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="divide-y divide-[#E6E5E0] dark:divide-[#26262B]">
               {integrations.map((item) => (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                      {item.name}{' '}
-                      <span className="ml-1 px-2 py-0.5 text-[10px] uppercase rounded bg-indigo-100 text-indigo-700">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-[#111113] dark:text-[#F4F4F5]">
+                        {item.name}
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#71717A]">
                         {item.type}
                       </span>
-                    </p>
-                    <p className="text-xs font-mono text-slate-400 truncate max-w-md">
+                    </div>
+                    <p className="text-[11px] font-mono text-[#71717A] truncate max-w-md mt-0.5">
                       {item.endpointUrl}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleDeleteIntegration(item.id)}
-                    className="p-1.5 text-slate-400 hover:text-red-500"
+                    className="p-1.5 text-[#71717A] hover:text-red-600"
+                    aria-label={`Remove ${item.name}`}
                   >
-                    <TrashIcon className="w-4 h-4" />
+                    <TrashIcon className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -277,7 +282,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
             <select
               value={intType}
               onChange={(e) => setIntType(e.target.value as any)}
-              className="px-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
             >
               <option value="slack">Slack Webhook</option>
               <option value="teams">Microsoft Teams</option>
@@ -291,7 +296,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
               value={intName}
               onChange={(e) => setIntName(e.target.value)}
               placeholder="Name (e.g. #it-alerts)"
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
             />
             <input
               type="url"
@@ -299,20 +304,20 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
               value={intUrl}
               onChange={(e) => setIntUrl(e.target.value)}
               placeholder="https://hooks.slack.com/..."
-              className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="px-2.5 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
             />
             <input
               type="password"
               value={intSecret}
               onChange={(e) => setIntSecret(e.target.value)}
-              placeholder="API Token / HMAC Secret"
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              placeholder="Token / HMAC secret"
+              className="px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
             />
             <button
               type="submit"
-              className="flex items-center justify-center gap-1 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg"
+              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium rounded-md hover:opacity-90"
             >
-              <PlusIcon className="w-4 h-4" />
+              <PlusIcon className="w-3.5 h-3.5" />
               Connect
             </button>
           </form>

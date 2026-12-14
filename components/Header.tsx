@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UserIcon, ShieldCheckIcon, IdentificationIcon } from './icons/Icons';
+import { IdentificationIcon } from './icons/Icons';
 
 interface HeaderProps {
   role: 'staff' | 'admin';
@@ -41,112 +41,99 @@ export const Header: React.FC<HeaderProps> = ({
   const hasCustomWorkspace = !DEFAULT_WORKSPACES.some((w) => w.id === activeWorkspaceId);
 
   return (
-    <header className="bg-white/80 dark:bg-slate-800/80 backdrop-blur-lg border-b border-slate-200 dark:border-slate-700">
-      <div className="flex items-center justify-between h-16 px-8">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-3 px-3 py-1 bg-slate-100 dark:bg-slate-700 rounded-full">
-            {role === 'admin' ? (
-              <>
-                <ShieldCheckIcon className="w-4 h-4 text-brand-primary" />
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-                  Admin Portal
-                </span>
-              </>
-            ) : (
-              <>
-                <UserIcon className="w-4 h-4 text-brand-secondary" />
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-                  Self Service
-                </span>
-              </>
-            )}
-          </div>
+    <header className="h-14 shrink-0 bg-[#FAF9F7] dark:bg-[#0B0B0D] border-b border-[#E6E5E0] dark:border-[#26262B] px-6 flex items-center justify-between">
+      <div className="flex items-center gap-3">
+        <span className="font-mono text-[11px] uppercase tracking-wider px-2 py-0.5 rounded border border-[#DFDFDA] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#52525B] dark:text-[#A1A1AA]">
+          {role === 'admin' ? 'Admin Console' : 'Self-Service'}
+        </span>
 
-          {onWorkspaceChange && (
-            <div className="flex items-center gap-4">
-              <select
-                value={activeWorkspaceId}
-                onChange={(e) => onWorkspaceChange(e.target.value)}
-                className="bg-transparent border-none text-xs font-bold text-slate-500 dark:text-slate-300 hover:text-brand-primary outline-none cursor-pointer uppercase tracking-widest"
-              >
-                {DEFAULT_WORKSPACES.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.label}
-                  </option>
-                ))}
-                {hasCustomWorkspace && <option value={activeWorkspaceId}>{activeWorkspaceId}</option>}
-              </select>
-              <button
-                onClick={() => setIsJoinModalOpen(true)}
-                className="flex items-center gap-1.5 text-[10px] font-black text-brand-primary hover:text-brand-primary/80 transition-colors uppercase tracking-tighter"
-              >
-                <IdentificationIcon className="w-3.5 h-3.5" />
-                Join
-              </button>
-            </div>
-          )}
-          {organizationName && !onWorkspaceChange && (
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-widest">
-              {organizationName}
-            </span>
-          )}
-        </div>
+        {organizationName && !onWorkspaceChange && (
+          <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+            / <span className="text-[#111113] dark:text-white font-semibold">{organizationName}</span>
+          </span>
+        )}
 
-        <div className="flex items-center gap-4">
-          <div className="text-right">
-            <p className="font-semibold text-slate-700 dark:text-slate-100">{userName}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {role === 'admin' ? 'IT Support Agent' : 'Employee'}
-            </p>
-          </div>
-          <div className="h-10 w-10 rounded-full bg-brand-primary/10 flex items-center justify-center text-brand-primary font-bold">
-            {userAvatar}
-          </div>
-          {onSignOut && (
+        {onWorkspaceChange && (
+          <div className="flex items-center gap-2">
+            <select
+              value={activeWorkspaceId}
+              onChange={(e) => onWorkspaceChange(e.target.value)}
+              className="bg-transparent border-none text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] outline-none cursor-pointer"
+            >
+              {DEFAULT_WORKSPACES.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.label}
+                </option>
+              ))}
+              {hasCustomWorkspace && <option value={activeWorkspaceId}>{activeWorkspaceId}</option>}
+            </select>
             <button
               type="button"
-              onClick={onSignOut}
-              className="px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors"
+              onClick={() => setIsJoinModalOpen(true)}
+              className="flex items-center gap-1 font-mono text-[10px] uppercase text-[#52525B] hover:text-[#111113] border border-[#E6E5E0] px-1.5 py-0.5 rounded bg-white"
             >
-              Sign Out
+              <IdentificationIcon className="w-3 h-3" />
+              Join
             </button>
-          )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="text-right hidden sm:block">
+          <p className="text-xs font-semibold text-[#111113] dark:text-white leading-tight">
+            {userName}
+          </p>
+          <p className="font-mono text-[10px] text-[#71717A] leading-tight">
+            {role === 'admin' ? 'IT Engineer' : 'Employee'}
+          </p>
         </div>
+        <div className="h-7 w-7 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] flex items-center justify-center font-mono text-[11px] font-semibold">
+          {userAvatar}
+        </div>
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="px-2.5 py-1 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] dark:hover:text-white border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] rounded-md transition-colors"
+          >
+            Sign out
+          </button>
+        )}
       </div>
 
       {isJoinModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[100]">
-          <div className="bg-white dark:bg-slate-800 rounded-2xl p-6 w-full max-w-sm shadow-2xl border border-slate-200 dark:border-slate-700">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-2 bg-brand-primary/10 rounded-lg">
-                <IdentificationIcon className="w-6 h-6 text-brand-primary" />
-              </div>
-              <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">Join Workspace</h3>
-            </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-              Enter a workspace code to switch local data isolation context.
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[100] p-4">
+          <div className="bg-white dark:bg-[#131316] rounded-lg p-6 w-full max-w-sm border border-[#E6E5E0] dark:border-[#26262B]">
+            <h3 className="text-base font-semibold text-[#111113] dark:text-white">
+              Switch Local Workspace
+            </h3>
+            <p className="text-xs text-[#71717A] mt-1 mb-4">
+              Enter a workspace identifier to isolate local tickets and solutions.
             </p>
             <input
               autoFocus
               type="text"
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value)}
-              placeholder="e.g. COMPANY_XYZ"
-              className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-brand-primary outline-none text-slate-800 dark:text-slate-100 font-mono mb-6"
+              placeholder="COMPANY_XYZ"
+              className="w-full px-3 py-2 bg-[#FAF9F7] dark:bg-[#0B0B0D] border border-[#DFDFDA] dark:border-[#26262B] rounded-md text-xs font-mono outline-none focus:border-[#111113] mb-4"
             />
-            <div className="flex gap-3">
+            <div className="flex justify-end gap-2">
               <button
+                type="button"
                 onClick={() => setIsJoinModalOpen(false)}
-                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-50 dark:hover:bg-slate-700 transition-all"
+                className="px-3 py-1.5 text-xs font-medium text-[#52525B] border border-[#E6E5E0] rounded-md"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleJoinWorkspace}
                 disabled={!joinCode.trim()}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-brand-primary text-white font-bold shadow-lg hover:opacity-90 transition-all disabled:opacity-50"
+                className="px-3 py-1.5 text-xs font-medium bg-[#111113] text-white rounded-md disabled:opacity-50"
               >
-                Join
+                Switch
               </button>
             </div>
           </div>
