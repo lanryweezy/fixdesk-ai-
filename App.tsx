@@ -16,6 +16,7 @@ import { SecurityAuditCenter } from './components/SecurityAuditCenter';
 import { DevicesView } from './components/DevicesView';
 import { AuthScreen } from './components/AuthScreen';
 import { LandingPage } from './components/LandingPage';
+import { EmployeePortal } from './components/EmployeePortal';
 import { CommandPalette } from './components/CommandPalette';
 import { Card } from './components/common/Card';
 import { useToast } from './services/ToastContext';
@@ -31,6 +32,7 @@ import { Ticket, Activity, Solution } from './types';
 import { ArrowUturnLeftIcon } from './components/icons/Icons';
 
 export type Page =
+  | 'portal'
   | 'dashboard'
   | 'tickets'
   | 'devices'
@@ -124,7 +126,7 @@ export default function App() {
         setActiveWorkspaceId(authSession.organization.name);
         setAiOpsPolicy(authSession.organization.aiOpsPolicy);
         setHasGeminiApiKey(authSession.organization.hasGeminiApiKey);
-        if (mappedRole === 'staff') setPage('tickets');
+        if (mappedRole === 'staff') setPage('portal');
         apiClient.connectRealtime();
         await refreshTickets();
         return;
@@ -276,8 +278,10 @@ export default function App() {
     const newRole = role === 'admin' ? 'staff' : 'admin';
     setRole(newRole);
     await window.electronAPI.updateSettings({ role: newRole });
-    if (newRole === 'staff' && (page === 'dashboard' || page === 'automation-rules' || page === 'security-center' || page === 'remote')) {
-      setPage('tickets');
+    if (newRole === 'staff' && (page === 'dashboard' || page === 'devices' || page === 'automation-rules' || page === 'security-center' || page === 'remote')) {
+      setPage('portal');
+    } else if (newRole === 'admin' && page === 'portal') {
+      setPage('dashboard');
     }
   }, [role, page]);
 
@@ -371,6 +375,22 @@ export default function App() {
     }
 
     switch (page) {
+      case 'portal':
+        return (
+          <EmployeePortal
+            userName={userName}
+            organizationName={authSession?.organization.name}
+            tickets={tickets}
+            onSelectTicket={(t) => {
+              setSelectedTicket(t);
+              setPage('tickets');
+            }}
+            onReportIssue={() => setIsModalOpen(true)}
+            onStartScreenShare={() => setPage('start-remote-session')}
+            onOpenKnowledgeBase={() => setPage('knowledge-base')}
+            onRefreshTickets={refreshTickets}
+          />
+        );
       case 'dashboard':
         return (
           <Dashboard
@@ -544,6 +564,7 @@ export default function App() {
         setPage={handleSetPage}
         onReportIssue={() => setIsModalOpen(true)}
         role={role}
+        serverRole={authSession?.user.role}
         onRoleToggle={authSession ? undefined : handleRoleToggle}
         tickets={tickets}
         userName={userName}
@@ -552,6 +573,7 @@ export default function App() {
       <div className="flex-1 flex flex-col overflow-hidden">
         <Header
           role={role}
+          serverRole={authSession?.user.role}
           userName={userName}
           userAvatar={userAvatar}
           activeWorkspaceId={activeWorkspaceId}

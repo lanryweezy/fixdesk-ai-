@@ -25,12 +25,19 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
   const [integrations, setIntegrations] = useState<
     Array<{ id: string; type: string; name: string; endpointUrl: string; enabled: boolean }>
   >([]);
-  const [intType, setIntType] = useState<'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook'>(
+  const [intType, setIntType] = useState<'slack' | 'teams' | 'clickup' | 'jira' | 'servicenow' | 'webhook'>(
     'slack'
   );
   const [intName, setIntName] = useState('');
   const [intUrl, setIntUrl] = useState('');
   const [intSecret, setIntSecret] = useState('');
+
+  // Identity Action Connector (Entra ID / Okta / Google / Simulation)
+  const [idProvider, setIdProvider] = useState<'simulation' | 'entra_id' | 'okta' | 'google_workspace'>('simulation');
+  const [idTenant, setIdTenant] = useState('');
+  const [idClientId, setIdClientId] = useState('');
+  const [idSecret, setIdSecret] = useState('');
+  const [idHasSecret, setIdHasSecret] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
@@ -43,6 +50,13 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
           setClientId(sso.clientId || '');
           setAllowedDomains((sso.allowedDomains || []).join(', '));
           setSsoEnabled(Boolean(sso.enabled));
+        }
+        const idConn = await apiClient.getIdentityConnector().catch(() => null);
+        if (idConn) {
+          setIdProvider(idConn.provider);
+          setIdTenant(idConn.tenantOrDomain || '');
+          setIdClientId(idConn.clientId || '');
+          setIdHasSecret(Boolean(idConn.hasSecret));
         }
       }
     } catch {
@@ -119,6 +133,24 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
     await apiClient.deleteIntegration(id);
     setIntegrations((prev) => prev.filter((i) => i.id !== id));
     addToast('Integration removed', 'info');
+  };
+
+  const handleSaveIdentityConnector = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const saved = await apiClient.saveIdentityConnector({
+        provider: idProvider,
+        tenantOrDomain: idTenant,
+        clientId: idClientId,
+        secret: idSecret.trim() || undefined,
+        enabled: true,
+      });
+      setIdHasSecret(Boolean(saved.hasSecret));
+      setIdSecret('');
+      addToast(`Saved Identity Action Connector (${idProvider})`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
   };
 
   if (!isOrgAdmin) return null;
@@ -241,9 +273,100 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
       </Card>
 
       <Card className="p-0 overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] flex items-center justify-between">
+          <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
+            Identity Action Connector (Unlock / MFA / Password / Licenses)
+          </h2>
+          <span className="text-[10px] font-mono text-[#71717A]">
+            {idProvider === 'simulation' ? 'SAFE DRY-RUN' : idHasSecret ? 'LIVE READY' : 'KEY NEEDED'}
+          </span>
+        </div>
+        <form onSubmit={handleSaveIdentityConnector} className="p-5 space-y-4">
+          <p className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
+            Lets IT engineers execute 1-click account unlock, session revocation, password reset, MFA reset, and license checks directly from tickets.
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                Directory Provider
+              </label>
+              <select
+                value={idProvider}
+                onChange={(e) => setIdProvider(e.target.value as any)}
+                className="w-full px-3 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+              >
+                <option value="simulation">Simulation / Dry-Run (Safe Testing)</option>
+                <option value="entra_id">Microsoft Entra ID (Graph API)</option>
+                <option value="okta">Okta Directory API</option>
+                <option value="google_workspace">Google Workspace Admin SDK</option>
+              </select>
+            </div>
+            {idProvider !== 'simulation' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                    {idProvider === 'entra_id'
+                      ? 'Azure Tenant ID'
+                      : idProvider === 'okta'
+                      ? 'Okta Org URL (e.g. company.okta.com)'
+                      : 'Google Workspace Domain'}
+                  </label>
+                  <input
+                    type="text"
+                    value={idTenant}
+                    onChange={(e) => setIdTenant(e.target.value)}
+                    placeholder={idProvider === 'okta' ? 'acme.okta.com' : 'tenant-id'}
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+                  />
+                </div>
+                {idProvider === 'entra_id' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                      App Registration Client ID
+                    </label>
+                    <input
+                      type="text"
+                      value={idClientId}
+                      onChange={(e) => setIdClientId(e.target.value)}
+                      placeholder="graph-client-id"
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] mb-1">
+                    {idProvider === 'okta'
+                      ? 'Okta SSWS API Token'
+                      : idProvider === 'entra_id'
+                      ? 'Client Secret'
+                      : 'Admin OAuth Token'}
+                  </label>
+                  <input
+                    type="password"
+                    value={idSecret}
+                    onChange={(e) => setIdSecret(e.target.value)}
+                    placeholder={idHasSecret ? 'Stored (enter new secret to rotate)' : 'Paste secret token'}
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] hover:opacity-90"
+            >
+              Save Identity Connector
+            </button>
+          </div>
+        </form>
+      </Card>
+
+      <Card className="p-0 overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A]">
           <h2 className="text-xs font-mono uppercase tracking-wider text-[#71717A]">
-            Outbound ITSM &amp; ChatOps Webhooks
+            Outbound ChatOps &amp; Task Sync (Slack, Teams, ClickUp, Jira, ServiceNow)
           </h2>
         </div>
 
@@ -286,6 +409,7 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
             >
               <option value="slack">Slack Webhook</option>
               <option value="teams">Microsoft Teams</option>
+              <option value="clickup">ClickUp List API v2</option>
               <option value="jira">Jira Service Mgmt</option>
               <option value="servicenow">ServiceNow</option>
               <option value="webhook">Signed Webhook</option>

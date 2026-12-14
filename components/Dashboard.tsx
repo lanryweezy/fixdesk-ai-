@@ -24,7 +24,8 @@ import {
   SpinnerIcon,
 } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
-import { backend } from '../services/backend';
+import { backend, getActiveApiClient } from '../services/backend';
+import type { AiResolutionMetrics } from '../services/apiClient';
 
 const PIE_COLORS: Record<string, string> = {
   'FixDesk AI': '#18181B',
@@ -56,6 +57,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [liveMetrics, setLiveMetrics] = useState({ cpuUsage: 0, memUsage: 0, diskUsage: 0 });
   const [bundleAnalysis, setBundleAnalysis] = useState<SupportBundleAnalysis | null>(null);
   const [isAnalyzingBundle, setIsAnalyzingBundle] = useState(false);
+  const [aiMetrics, setAiMetrics] = useState<AiResolutionMetrics | null>(null);
+
+  useEffect(() => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    client.getAiMetrics().then(setAiMetrics).catch(() => {});
+  }, [tickets]);
 
   useEffect(() => {
     const fetchMetrics = async () => {
@@ -352,7 +360,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {stats.autoRate}%
           </div>
           <div className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] tabular-nums">
-            {stats.hoursSaved.toFixed(1)}h saved (~${stats.costSaved.toLocaleString()})
+            {aiMetrics && aiMetrics.verifiedAccuracyPercent !== null
+              ? `Verified ${aiMetrics.verifiedAccuracyPercent}% (${aiMetrics.reopenRatePercent}% reopened)`
+              : `${stats.hoursSaved.toFixed(1)}h saved (~$${stats.costSaved.toLocaleString()})`}
           </div>
         </div>
 

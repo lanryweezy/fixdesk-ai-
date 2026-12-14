@@ -86,6 +86,15 @@ export interface LicenseStatus {
   };
 }
 
+export interface AiResolutionMetrics {
+  aiResolvedCount: number;
+  verifiedCount: number;
+  reopenedCount: number;
+  pendingCount: number;
+  verifiedAccuracyPercent: number | null;
+  reopenRatePercent: number;
+}
+
 export interface AuthSession {
   serverUrl: string;
   token: string;
@@ -527,11 +536,41 @@ export class FixDeskApiClient {
       { method: 'POST' }
     );
   }
+  verifyTicketResolution(ticketId: string, verified: boolean, note?: string) {
+    return this.request<{ ticket: Ticket; assignedTechnician: string | null }>(
+      `/api/tickets/${encodeURIComponent(ticketId)}/verify-resolution`,
+      { method: 'POST', body: JSON.stringify({ verified, note }) }
+    );
+  }
+  getAiMetrics() {
+    return this.request<AiResolutionMetrics>('/api/org/ai-metrics');
+  }
   semanticSearchSolutions(query: string, topK = 5) {
     return this.request<Array<Solution & { relevanceScore?: number }>>(
       '/api/solutions/semantic-search',
       { method: 'POST', body: JSON.stringify({ query, topK }) }
     );
+  }
+  proposeComputerUseStep(payload: {
+    goal: string;
+    platform?: string;
+    screenshotBase64?: string;
+    previousSteps?: string[];
+  }) {
+    return this.request<{
+      action: 'run_playbook' | 'click' | 'type' | 'key' | 'scroll' | 'done' | 'escalate';
+      requiresApproval: true;
+      reasoning: string;
+      playbookId?: string;
+      x?: number;
+      y?: number;
+      text?: string;
+      key?: string;
+      scrollDeltaY?: number;
+    }>('/api/ai/computer-use-step', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
 
   // Enterprise SSO, SCIM & Integrations
@@ -557,7 +596,7 @@ export class FixDeskApiClient {
     return this.request<
       Array<{
         id: string;
-        type: 'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook';
+        type: 'slack' | 'teams' | 'clickup' | 'jira' | 'servicenow' | 'webhook';
         name: string;
         endpointUrl: string;
         enabled: boolean;
@@ -565,13 +604,65 @@ export class FixDeskApiClient {
     >('/api/org/integrations');
   }
   createIntegration(payload: {
-    type: 'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook';
+    type: 'slack' | 'teams' | 'clickup' | 'jira' | 'servicenow' | 'webhook';
     name: string;
     endpointUrl: string;
     secret?: string;
     config?: Record<string, any>;
   }) {
     return this.request<any>('/api/org/integrations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  notifyTicketChannels(ticketId: string) {
+    return this.request<{
+      ok: boolean;
+      deliveries: Array<{ name: string; type: string; ok: boolean; error?: string }>;
+    }>(`/api/tickets/${encodeURIComponent(ticketId)}/notify-channels`, {
+      method: 'POST',
+    });
+  }
+  getIdentityConnector() {
+    return this.request<{
+      provider: 'simulation' | 'entra_id' | 'okta' | 'google_workspace';
+      tenantOrDomain: string;
+      clientId?: string;
+      hasSecret: boolean;
+      enabled: boolean;
+      updatedAt: string | null;
+    }>('/api/org/identity-connector');
+  }
+  saveIdentityConnector(payload: {
+    provider: 'simulation' | 'entra_id' | 'okta' | 'google_workspace';
+    tenantOrDomain?: string;
+    clientId?: string;
+    secret?: string;
+    enabled?: boolean;
+  }) {
+    return this.request<any>('/api/org/identity-connector', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+  executeIdentityAction(payload: {
+    action:
+      | 'unlock_account'
+      | 'revoke_sessions'
+      | 'trigger_password_reset'
+      | 'reset_mfa'
+      | 'lookup_user_licenses';
+    targetEmail: string;
+    ticketId?: string;
+  }) {
+    return this.request<{
+      ok: boolean;
+      provider: string;
+      action: string;
+      targetEmail: string;
+      mode: 'live' | 'simulation';
+      summary: string;
+    }>('/api/identity/actions', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

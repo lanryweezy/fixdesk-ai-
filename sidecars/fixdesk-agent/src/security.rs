@@ -22,6 +22,9 @@ pub fn allowed_commands_for_os(os: &str) -> &'static [&'static str] {
             "tasklist",
             "nslookup",
             "tracert",
+            "arp",
+            "sc",
+            "winget",
         ],
         "macos" | "darwin" => &[
             "ping",
@@ -35,6 +38,10 @@ pub fn allowed_commands_for_os(os: &str) -> &'static [&'static str] {
             "nslookup",
             "scutil",
             "sw_vers",
+            "dscacheutil",
+            "networksetup",
+            "lpstat",
+            "brew",
         ],
         _ => &[
             "ping",
@@ -52,6 +59,8 @@ pub fn allowed_commands_for_os(os: &str) -> &'static [&'static str] {
             "uname",
             "systemctl",
             "journalctl",
+            "resolvectl",
+            "lpstat",
         ],
     }
 }
@@ -90,6 +99,27 @@ pub fn validate_command(raw: &str, os: &str) -> Result<ValidatedCommand, String>
             "Only read-only 'systemctl status <unit>' is permitted by the endpoint agent."
                 .to_string(),
         );
+    }
+    if executable == "sc" && args.first().map(|s| s.to_lowercase()).as_deref() != Some("query") {
+        return Err("Only read-only 'sc query <service>' is permitted.".to_string());
+    }
+    if executable == "winget" && args.first().map(|s| s.to_lowercase()).as_deref() != Some("list") {
+        return Err("Only read-only 'winget list' is permitted.".to_string());
+    }
+    if executable == "brew" && args.first().map(|s| s.to_lowercase()).as_deref() != Some("list") {
+        return Err("Only read-only 'brew list' is permitted.".to_string());
+    }
+    if executable == "dscacheutil" && args.first().map(|s| s.as_str()) != Some("-flushcache") {
+        return Err("Only 'dscacheutil -flushcache' is permitted.".to_string());
+    }
+    if executable == "networksetup" && args.first().map(|s| s.as_str()) != Some("-listallnetworkservices") {
+        return Err("Only 'networksetup -listallnetworkservices' is permitted.".to_string());
+    }
+    if executable == "resolvectl" {
+        let sub = args.first().map(|s| s.as_str()).unwrap_or("");
+        if sub != "status" && sub != "flush-caches" {
+            return Err("Only 'resolvectl status' or 'resolvectl flush-caches' is permitted.".to_string());
+        }
     }
 
     if executable == "ping" && os != "windows" && os != "win32" && !args.iter().any(|a| a == "-c") {

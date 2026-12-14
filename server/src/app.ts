@@ -74,6 +74,14 @@ import {
   PLAN_CATALOG,
   verifySignedLicenseKey,
 } from './licensing';
+import {
+  ensureIdentityConnectorTable,
+  executeIdentityAction,
+  getIdentityConnectorConfig,
+  saveIdentityConnectorConfig,
+  type IdentityActionType,
+  type IdentityProviderType,
+} from './identityActions';
 
 declare global {
   namespace Express {
@@ -162,6 +170,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     'ALTER TABLE organizations ADD COLUMN ai_model TEXT;',
     'ALTER TABLE organizations ADD COLUMN ai_base_url TEXT;',
     'ALTER TABLE organizations ADD COLUMN ai_api_key_enc TEXT;',
+    'ALTER TABLE tickets ADD COLUMN ai_verification_status TEXT;',
+    'ALTER TABLE tickets ADD COLUMN ai_verification_note TEXT;',
   ]) {
     try {
       db.exec(colDef);
@@ -173,6 +183,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   ensureIntegrationsTable(db);
   ensureRagTable(db);
   ensureLicenseColumns(db);
+  ensureIdentityConnectorTable(db);
   const app = express();
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer, db);
@@ -270,6 +281,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       assignedToId: row.assigned_to_id || undefined,
       resolution: row.resolution || undefined,
       mitigationCommand: row.mitigation_command || undefined,
+      aiVerificationStatus: row.ai_verification_status || undefined,
+      aiVerificationNote: row.ai_verification_note || undefined,
       slaDeadline: row.sla_deadline || undefined,
       slaStatus: computeSlaStatus(row.sla_deadline, row.status),
       logs: JSON.parse(row.logs_json || '[]'),
@@ -1068,7 +1081,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
 
     if (outcome.resolved) {
       db.prepare(
-        "UPDATE tickets SET status = 'AI Resolved', resolution = ?, updated_at = ? WHERE id = ?"
+        "UPDATE tickets SET status = 'AI Resolved', resolution = ?, ai_verification_status = 'pending', updated_at = ? WHERE id = ?"
       ).run(outcome.responseMessage, now, ticketRow.id);
       db.prepare(
         `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_name, is_internal, created_at)
@@ -1116,6 +1129,125 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       outcome,
       assignedTechnician: assignedTech?.name || null,
       queuedCommandIds,
+    });
+  });
+
+  // Closed-Loop AI Resolution Verification (Confirm Solved vs Reopen & Escalate to Human IT)
+  app.post('/api/tickets/:id/verify-resolution', requireAuth, (req, res) => {
+    const orgId = req.auth!.orgId;
+    const { verified, note } = req.body || {};
+    if (typeof verified !== 'boolean') {
+      res.status(400).json({ error: 'verified (boolean) is required.' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!row) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    if (req.auth!.role === 'end_user' && row.reporter_id && row.reporter_id !== req.auth!.sub) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim() : null;
+    let assignedTech: { id: string; name: string; email: string } | null = null;
+
+    if (verified) {
+      db.prepare(
+        "UPDATE tickets SET ai_verification_status = 'verified', ai_verification_note = ?, updated_at = ? WHERE id = ?"
+      ).run(cleanNote, now, row.id);
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, 'resolution', ?, ?, ?, 0, ?)`
+      ).run(
+        generateId('ACT'),
+        row.id,
+        orgId,
+        cleanNote
+          ? `Confirmed AI resolution worked: ${cleanNote}`
+          : 'Confirmed FixDesk AI resolution solved the issue.',
+        req.auth!.sub,
+        req.auth!.name,
+        now
+      );
+      writeAudit(orgId, req.auth!.name, 'AI_RESOLUTION_VERIFIED', row.id, 'Success');
+    } else {
+      assignedTech = pickLeastLoadedTechnician(db, orgId);
+      db.prepare(
+        `UPDATE tickets
+         SET status = 'Needs Attention',
+             ai_verification_status = 'reopened',
+             ai_verification_note = ?,
+             assigned_to_id = COALESCE(?, assigned_to_id),
+             assigned_to_name = COALESCE(?, assigned_to_name),
+             updated_at = ?
+         WHERE id = ?`
+      ).run(cleanNote, assignedTech?.id || null, assignedTech?.name || null, now, row.id);
+      db.prepare(
+        `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+         VALUES (?, ?, ?, 'status_change', ?, ?, ?, 0, ?)`
+      ).run(
+        generateId('ACT'),
+        row.id,
+        orgId,
+        `Marked AI fix as unsuccessful${cleanNote ? ` ("${cleanNote}")` : ''} and escalated to ${assignedTech?.name || 'Human IT'}.`,
+        req.auth!.sub,
+        req.auth!.name,
+        now
+      );
+      writeAudit(
+        orgId,
+        req.auth!.name,
+        'AI_RESOLUTION_REOPENED',
+        row.id,
+        'Failure',
+        cleanNote || 'Escalated to human IT'
+      );
+    }
+
+    const updated = mapTicketRow(
+      db.prepare('SELECT * FROM tickets WHERE id = ?').get(row.id),
+      req.auth!.role !== 'end_user'
+    );
+    realtime.broadcastToOrg(orgId, 'ticket:updated', updated);
+    if (!verified) {
+      void dispatchTicketEvent(db, orgId, 'ticket.updated', updated);
+    }
+    res.json({ ticket: updated, assignedTechnician: assignedTech?.name || null });
+  });
+
+  app.get('/api/org/ai-metrics', requireAuth, (req, res) => {
+    const orgId = req.auth!.orgId;
+    const rows = db
+      .prepare(
+        "SELECT status, ai_verification_status FROM tickets WHERE organization_id = ? AND (status IN ('AI Resolved', 'Self-Healed') OR ai_verification_status IS NOT NULL)"
+      )
+      .all(orgId) as Array<{ status: string; ai_verification_status: string | null }>;
+
+    const verifiedCount = rows.filter((r) => r.ai_verification_status === 'verified').length;
+    const reopenedCount = rows.filter((r) => r.ai_verification_status === 'reopened').length;
+    const aiResolvedCount = rows.filter(
+      (r) => r.status === 'AI Resolved' || r.status === 'Self-Healed'
+    ).length;
+    const pendingCount = Math.max(0, aiResolvedCount - verifiedCount);
+    const totalDecided = verifiedCount + reopenedCount;
+    const verifiedAccuracyPercent =
+      totalDecided > 0 ? Math.round((verifiedCount / totalDecided) * 100) : null;
+    const reopenRatePercent =
+      totalDecided > 0 ? Math.round((reopenedCount / totalDecided) * 100) : 0;
+
+    res.json({
+      aiResolvedCount,
+      verifiedCount,
+      reopenedCount,
+      pendingCount,
+      verifiedAccuracyPercent,
+      reopenRatePercent,
     });
   });
 
@@ -1218,6 +1350,166 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       escalatedToHuman: result.escalatedToHuman,
       assignedTechnician: result.assignedTechnician || null,
     });
+  });
+
+  // Inbound ClickUp Webhook -> Autonomous AI Triage & Resolution
+  app.post('/api/bots/clickup/webhook', async (req, res) => {
+    const secret = String(req.headers['x-fixdesk-webhook-secret'] || req.query.secret || '');
+    const org = secret
+      ? (db.prepare('SELECT * FROM organizations WHERE webhook_secret = ?').get(secret) as any)
+      : undefined;
+    if (!org) {
+      res.status(401).json({ error: 'Invalid ClickUp webhook secret' });
+      return;
+    }
+
+    const body = req.body || {};
+    const taskId = String(body.task_id || body.task?.id || generateId('CU'));
+    const historyItem = Array.isArray(body.history_items) ? body.history_items[0] : null;
+    const text = String(
+      historyItem?.comment?.text_content ||
+        body.task?.description ||
+        body.task?.name ||
+        body.text ||
+        ''
+    ).trim();
+    if (!text) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+
+    const senderName = String(
+      historyItem?.user?.username || body.task?.creator?.username || body.senderName || 'ClickUp User'
+    );
+    const result = await handleChatBotMessage(
+      db,
+      org.id,
+      getOrgAiConfig(org.id),
+      {
+        channel: 'slack',
+        externalConversationId: `CLICKUP-${taskId}`,
+        senderName,
+        text,
+      },
+      (event, ticketId, escalated) => {
+        const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
+        if (!row) return;
+        const mapped = mapTicketRow(row, true);
+        realtime.broadcastToOrg(org.id, event, mapped, ['technician', 'org_admin']);
+        if (escalated) {
+          void dispatchTicketEvent(db, org.id, 'ticket.updated', mapped);
+        }
+      }
+    );
+
+    res.json({
+      ok: true,
+      source: 'clickup',
+      taskId,
+      ticketId: result.ticketId,
+      replyText: result.replyText,
+      escalatedToHuman: result.escalatedToHuman,
+      assignedTechnician: result.assignedTechnician || null,
+    });
+  });
+
+  // Push / Sync a Ticket Directly to Connected Slack / Teams / ClickUp / Jira / ServiceNow Channels
+  app.post('/api/tickets/:id/notify-channels', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const orgId = req.auth!.orgId;
+    const row = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId);
+    if (!row) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    const ticket = mapTicketRow(row, true);
+    const deliveries = await dispatchTicketEvent(db, orgId, 'ticket.created', ticket);
+    writeAudit(
+      orgId,
+      req.auth!.name,
+      'TICKET_SYNCED_TO_CHANNELS',
+      `${ticket.id} (${deliveries.length} channel(s))`,
+      'Success'
+    );
+    res.json({ ok: true, deliveries });
+  });
+
+  // --- Identity Action Connectors (Entra ID / Okta / Google Workspace / Simulation) ---
+
+  app.get('/api/org/identity-connector', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(getIdentityConnectorConfig(db, req.auth!.orgId));
+  });
+
+  app.put('/api/org/identity-connector', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { provider, tenantOrDomain, clientId, secret, enabled } = req.body || {};
+    const valid: IdentityProviderType[] = ['simulation', 'entra_id', 'okta', 'google_workspace'];
+    if (!valid.includes(provider)) {
+      res.status(400).json({ error: 'Valid identity provider is required.' });
+      return;
+    }
+    const saved = saveIdentityConnectorConfig(db, req.auth!.orgId, {
+      provider,
+      tenantOrDomain,
+      clientId,
+      secret,
+      enabled,
+    });
+    writeAudit(req.auth!.orgId, req.auth!.name, 'IDENTITY_CONNECTOR_UPDATED', provider, 'Success');
+    res.json(saved);
+  });
+
+  app.post('/api/identity/actions', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const { action, targetEmail, ticketId } = req.body || {};
+    const validActions: IdentityActionType[] = [
+      'unlock_account',
+      'revoke_sessions',
+      'trigger_password_reset',
+      'reset_mfa',
+      'lookup_user_licenses',
+    ];
+    if (!validActions.includes(action) || !targetEmail) {
+      res.status(400).json({ error: 'Valid action and targetEmail are required.' });
+      return;
+    }
+
+    try {
+      const result = await executeIdentityAction(db, req.auth!.orgId, action, String(targetEmail));
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        `IDENTITY_${action.toUpperCase()}`,
+        `${targetEmail} (${result.provider}/${result.mode})`,
+        'Success'
+      );
+
+      if (ticketId) {
+        const exists = db
+          .prepare('SELECT id FROM tickets WHERE id = ? AND organization_id = ?')
+          .get(ticketId, req.auth!.orgId);
+        if (exists) {
+          const now = new Date().toISOString();
+          db.prepare(
+            `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_id, user_name, is_internal, created_at)
+             VALUES (?, ?, ?, 'note', ?, ?, ?, 0, ?)`
+          ).run(generateId('ACT'), ticketId, req.auth!.orgId, result.summary, req.auth!.sub, req.auth!.name, now);
+          const updated = mapTicketRow(db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId), true);
+          realtime.broadcastToOrg(req.auth!.orgId, 'ticket:updated', updated);
+        }
+      }
+
+      res.json(result);
+    } catch (err: any) {
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        `IDENTITY_${String(action).toUpperCase()}`,
+        String(targetEmail),
+        'Failure',
+        err?.message
+      );
+      res.status(400).json({ error: err?.message || 'Identity action failed.' });
+    }
   });
 
   // Inbound Email / Slack / Teams / Webhook-to-Ticket
@@ -1983,7 +2275,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
 
   app.post('/api/org/integrations', requireAuth, requireRoles('org_admin'), (req, res) => {
     const { type, name, endpointUrl, secret, config } = req.body || {};
-    const validTypes: IntegrationType[] = ['slack', 'teams', 'jira', 'servicenow', 'webhook'];
+    const validTypes: IntegrationType[] = ['slack', 'teams', 'clickup', 'jira', 'servicenow', 'webhook'];
     if (!validTypes.includes(type) || !name?.trim() || !endpointUrl?.trim()) {
       res.status(400).json({ error: 'Valid type, name, and endpointUrl are required.' });
       return;

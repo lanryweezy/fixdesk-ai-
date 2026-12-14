@@ -3,6 +3,7 @@ import { IdentificationIcon } from './icons/Icons';
 
 interface HeaderProps {
   role: 'staff' | 'admin';
+  serverRole?: 'end_user' | 'technician' | 'org_admin';
   userName: string;
   userAvatar: string;
   activeWorkspaceId?: string;
@@ -21,6 +22,7 @@ const DEFAULT_WORKSPACES = [
 
 export const Header: React.FC<HeaderProps> = ({
   role,
+  serverRole,
   userName,
   userAvatar,
   activeWorkspaceId = 'DEFAULT',
@@ -29,6 +31,22 @@ export const Header: React.FC<HeaderProps> = ({
   onSignOut,
   onOpenCommandPalette,
 }) => {
+  const consoleTitle =
+    serverRole === 'org_admin'
+      ? 'Org Admin Console'
+      : serverRole === 'technician'
+      ? 'IT Engineer Workbench'
+      : role === 'admin'
+      ? 'Admin Console'
+      : 'Employee Self-Service';
+  const roleSubtitle =
+    serverRole === 'org_admin'
+      ? 'Org Admin'
+      : serverRole === 'technician'
+      ? 'IT Engineer'
+      : role === 'admin'
+      ? 'IT Engineer'
+      : 'Employee';
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [joinCode, setJoinCode] = useState('');
 
@@ -46,7 +64,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="h-14 shrink-0 bg-[#FAF9F7] dark:bg-[#0B0B0D] border-b border-[#E6E5E0] dark:border-[#26262B] px-6 flex items-center justify-between">
       <div className="flex items-center gap-3">
         <span className="font-mono text-[11px] uppercase tracking-wider px-2 py-0.5 rounded border border-[#DFDFDA] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#52525B] dark:text-[#A1A1AA]">
-          {role === 'admin' ? 'Admin Console' : 'Self-Service'}
+          {consoleTitle}
         </span>
 
         {organizationName && !onWorkspaceChange && (
@@ -100,7 +118,7 @@ export const Header: React.FC<HeaderProps> = ({
             {userName}
           </p>
           <p className="font-mono text-[10px] text-[#71717A] leading-tight">
-            {role === 'admin' ? 'IT Engineer' : 'Employee'}
+            {roleSubtitle}
           </p>
         </div>
         <div className="h-7 w-7 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] flex items-center justify-center font-mono text-[11px] font-semibold">

@@ -247,6 +247,9 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
                 Slack Events Bot: POST {apiClient.getServerUrl()}/api/bots/slack/events
               </code>
               <code className="block px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] break-all">
+                ClickUp Two-Way Webhook: POST {apiClient.getServerUrl()}/api/bots/clickup/webhook
+              </code>
+              <code className="block px-2.5 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] break-all">
                 Inbound Webhook: POST {webhookUrl}
               </code>
               <p className="text-[11px] text-[#71717A]">

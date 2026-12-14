@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { decryptSecret, encryptSecret, generateId } from './auth';
 
-export type IntegrationType = 'slack' | 'teams' | 'jira' | 'servicenow' | 'webhook';
+export type IntegrationType = 'slack' | 'teams' | 'clickup' | 'jira' | 'servicenow' | 'webhook';
 
 export interface OrgIntegration {
   id: string;
@@ -16,11 +16,12 @@ export interface OrgIntegration {
 }
 
 export function ensureIntegrationsTable(db: DatabaseSync) {
+  // Support migrating legacy CHECK constraints cleanly if clickup wasn't previously allowed
   db.exec(`
     CREATE TABLE IF NOT EXISTS org_integrations (
       id TEXT PRIMARY KEY,
       organization_id TEXT NOT NULL,
-      type TEXT NOT NULL CHECK(type IN ('slack', 'teams', 'jira', 'servicenow', 'webhook')),
+      type TEXT NOT NULL,
       name TEXT NOT NULL,
       endpoint_url TEXT NOT NULL,
       secret_enc TEXT,
@@ -31,6 +32,35 @@ export function ensureIntegrationsTable(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS idx_integrations_org ON org_integrations(organization_id);
   `);
+
+  // If an older DB had a restrictive CHECK constraint without 'clickup', rebuild table transparently
+  try {
+    const schemaRow = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'org_integrations'")
+      .get() as { sql?: string } | undefined;
+    if (schemaRow?.sql && schemaRow.sql.includes('CHECK') && !schemaRow.sql.includes('clickup')) {
+      db.exec(`
+        ALTER TABLE org_integrations RENAME TO org_integrations_old;
+        CREATE TABLE org_integrations (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          name TEXT NOT NULL,
+          endpoint_url TEXT NOT NULL,
+          secret_enc TEXT,
+          config_json TEXT NOT NULL DEFAULT '{}',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
+        );
+        INSERT INTO org_integrations SELECT * FROM org_integrations_old;
+        DROP TABLE org_integrations_old;
+        CREATE INDEX IF NOT EXISTS idx_integrations_org ON org_integrations(organization_id);
+      `);
+    }
+  } catch {
+    // Ignore if already migrated
+  }
 }
 
 export function listOrgIntegrations(db: DatabaseSync, orgId: string): OrgIntegration[] {
@@ -100,10 +130,12 @@ export async function dispatchTicketEvent(
   eventType: 'ticket.created' | 'ticket.updated',
   ticket: any,
   onAudit?: (name: string, ok: boolean, reason?: string) => void
-) {
+): Promise<Array<{ name: string; type: string; ok: boolean; error?: string }>> {
   const rows = db
     .prepare('SELECT * FROM org_integrations WHERE organization_id = ? AND enabled = 1')
     .all(orgId) as any[];
+
+  const deliveries: Array<{ name: string; type: string; ok: boolean; error?: string }> = [];
 
   for (const row of rows) {
     const secret = row.secret_enc ? decryptSecret(row.secret_enc) : null;
@@ -131,9 +163,21 @@ export async function dispatchTicketEvent(
           '@type': 'MessageCard',
           '@context': 'http://schema.org/extensions',
           summary: `FixDesk AI: ${ticket.title}`,
-          themeColor: ticket.priority === 'High' ? 'DC2626' : '4F46E5',
+          themeColor: ticket.priority === 'High' ? 'DC2626' : '111113',
           title: `[${ticket.priority}] ${ticket.title}`,
           text: `${ticket.description}\n\nTicket: ${ticket.id} | Status: ${ticket.status} | Reporter: ${ticket.reportedBy}`,
+        };
+      } else if (row.type === 'clickup') {
+        // ClickUp API v2: POST https://api.clickup.com/api/v2/list/{list_id}/task
+        if (secret) headers.Authorization = secret;
+        const cuPriority = ticket.priority === 'High' ? 2 : ticket.priority === 'Low' ? 4 : 3;
+        body = {
+          name: `[FixDesk ${ticket.id}] ${ticket.title}`,
+          description: `Status: ${ticket.status}\nReported by: ${ticket.reportedBy}\nCategory: ${ticket.category || 'General'}\n\n${ticket.description}${
+            ticket.resolution ? `\n\nResolution:\n${ticket.resolution}` : ''
+          }`,
+          priority: cuPriority,
+          tags: ['fixdesk', (ticket.category || 'it').toLowerCase()],
         };
       } else if (row.type === 'jira') {
         if (eventType !== 'ticket.created') continue;
@@ -159,7 +203,6 @@ export async function dispatchTicketEvent(
           urgency: ticket.priority === 'High' ? '1' : ticket.priority === 'Low' ? '3' : '2',
         };
       } else {
-        // Generic HMAC-SHA256 signed webhook
         body = { event: eventType, timestamp: new Date().toISOString(), ticket };
         if (secret) {
           const payloadStr = JSON.stringify(body);
@@ -175,8 +218,22 @@ export async function dispatchTicketEvent(
         signal: AbortSignal.timeout(5000),
       });
       onAudit?.(row.name, res.ok, res.ok ? undefined : `HTTP ${res.status}`);
+      deliveries.push({
+        name: row.name,
+        type: row.type,
+        ok: res.ok,
+        error: res.ok ? undefined : `HTTP ${res.status}`,
+      });
     } catch (err: any) {
       onAudit?.(row.name, false, err?.message || 'Delivery failed');
+      deliveries.push({
+        name: row.name,
+        type: row.type,
+        ok: false,
+        error: err?.message || 'Delivery failed',
+      });
     }
   }
+
+  return deliveries;
 }

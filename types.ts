@@ -43,6 +43,8 @@ export interface Ticket {
   customFields?: Record<string, any>;
   slaDeadline?: string;
   slaStatus?: 'Met' | 'Breached' | 'Warning';
+  aiVerificationStatus?: 'pending' | 'verified' | 'reopened';
+  aiVerificationNote?: string;
 }
 
 export interface CustomFieldDefinition {

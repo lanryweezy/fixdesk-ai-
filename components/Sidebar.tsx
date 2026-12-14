@@ -18,6 +18,7 @@ interface SidebarProps {
   setPage: (page: Page) => void;
   onReportIssue: () => void;
   role: 'staff' | 'admin';
+  serverRole?: 'end_user' | 'technician' | 'org_admin';
   onRoleToggle?: () => void;
   tickets: Ticket[];
   userName: string;
@@ -25,10 +26,11 @@ interface SidebarProps {
 }
 
 const navItems = [
+  { name: 'Help Home', icon: BrainCircuit, page: 'portal' as Page, roles: ['staff'] },
   { name: 'Overview', icon: ChartBarIcon, page: 'dashboard' as Page, roles: ['admin'] },
   { name: 'Tickets', icon: TicketIcon, page: 'tickets' as Page, roles: ['staff', 'admin'] },
   { name: 'Knowledge Base', icon: BrainCircuit, page: 'knowledge-base' as Page, roles: ['staff', 'admin'] },
-  { name: 'Remote Support', icon: UserGroupIcon, page: 'start-remote-session' as Page, roles: ['staff'] },
+  { name: 'Screen Share', icon: UserGroupIcon, page: 'start-remote-session' as Page, roles: ['staff'] },
 ];
 
 const adminNavItems = [
@@ -43,11 +45,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setPage,
   onReportIssue,
   role,
+  serverRole,
   onRoleToggle,
   tickets,
   userName,
   isCloudMode = false,
 }) => {
+  const badgeLabel =
+    serverRole === 'org_admin'
+      ? 'Org Admin'
+      : serverRole === 'technician'
+      ? 'IT Eng'
+      : role === 'admin'
+      ? 'IT Ops'
+      : 'Employee';
   const unassignedCount = tickets.filter(
     (t) =>
       !t.assignedTo &&
@@ -84,7 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         </div>
         <span className="font-mono text-[10px] text-[#71717A] uppercase">
-          {role === 'admin' ? 'IT Ops' : 'Portal'}
+          {badgeLabel}
         </span>
       </div>
 
@@ -120,7 +131,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={linkClass(currentPage === item.page)}
                   >
                     <item.icon className="w-4 h-4 shrink-0 opacity-75" />
-                    <span className="flex-1 truncate">{item.name}</span>
+                    <span className="flex-1 truncate">
+                      {item.page === 'tickets' && role === 'staff' ? 'My Requests' : item.name}
+                    </span>
                     {item.page === 'tickets' && (
                       <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white dark:bg-[#1C1C21] border border-[#E6E5E0] dark:border-[#2C2C33] text-[#52525B] dark:text-[#D4D4D8]">
                         {role === 'admin' ? unassignedCount : staffActiveCount}
@@ -201,7 +214,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               {isCloudMode ? 'Live sync' : 'Local'}
             </span>
-            <span className="font-mono text-[10px] uppercase text-[#71717A]">{role}</span>
+            <span className="font-mono text-[10px] uppercase text-[#71717A]">
+              {serverRole ? serverRole.replace('_', ' ') : role}
+            </span>
           </div>
         )}
       </div>

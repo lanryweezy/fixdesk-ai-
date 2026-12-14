@@ -94,6 +94,8 @@ export function createDatabase(dbPath: string): DatabaseSync {
       sentiment TEXT DEFAULT 'Neutral',
       resolution TEXT,
       mitigation_command TEXT,
+      ai_verification_status TEXT,
+      ai_verification_note TEXT,
       sla_deadline TEXT,
       logs_json TEXT NOT NULL DEFAULT '[]',
       attachments_json TEXT NOT NULL DEFAULT '[]',

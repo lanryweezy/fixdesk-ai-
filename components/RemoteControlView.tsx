@@ -33,6 +33,23 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [qualityPreset, setQualityPreset] = useState<'low' | 'balanced' | 'hd'>('balanced');
 
+  // AI Computer-Use Co-Pilot state
+  const [isCopilotOpen, setIsCopilotOpen] = useState(false);
+  const [copilotGoal, setCopilotGoal] = useState('');
+  const [copilotSteps, setCopilotSteps] = useState<string[]>([]);
+  const [isPlanningStep, setIsPlanningStep] = useState(false);
+  const [pendingProposal, setPendingProposal] = useState<{
+    action: 'run_playbook' | 'click' | 'type' | 'key' | 'scroll' | 'done' | 'escalate';
+    requiresApproval: true;
+    reasoning: string;
+    playbookId?: string;
+    x?: number;
+    y?: number;
+    text?: string;
+    key?: string;
+    scrollDeltaY?: number;
+  } | null>(null);
+
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -375,6 +392,98 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     addToast('Recording remote session video...', 'info');
   };
 
+  const captureGridAnnotatedFrame = (): string | undefined => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return undefined;
+    const canvas = document.createElement('canvas');
+    const maxW = 1280;
+    const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // Draw subtle 10x10 normalized coordinate grid (0.1 .. 0.9) for high-precision VLM click grounding
+    ctx.strokeStyle = 'rgba(37, 99, 235, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.font = 'bold 11px monospace';
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.9)';
+    for (let i = 1; i <= 9; i++) {
+      const frac = i / 10;
+      const gx = Math.round(canvas.width * frac);
+      const gy = Math.round(canvas.height * frac);
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, canvas.height);
+      ctx.stroke();
+      ctx.fillText(frac.toFixed(1), gx + 2, 12);
+
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(canvas.width, gy);
+      ctx.stroke();
+      ctx.fillText(frac.toFixed(1), 3, gy - 3);
+    }
+    return canvas.toDataURL('image/png');
+  };
+
+  const handlePlanCopilotStep = async () => {
+    if (!apiClient || !copilotGoal.trim()) return;
+    setIsPlanningStep(true);
+    setPendingProposal(null);
+    try {
+      const screenshotBase64 = captureGridAnnotatedFrame();
+      const proposal = await apiClient.proposeComputerUseStep({
+        goal: copilotGoal.trim(),
+        platform: 'win32',
+        screenshotBase64,
+        previousSteps: copilotSteps,
+      });
+      setPendingProposal(proposal);
+    } catch (err) {
+      addToast(`AI Co-Pilot failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setIsPlanningStep(false);
+    }
+  };
+
+  const handleApproveProposal = () => {
+    if (!pendingProposal) return;
+    const p = pendingProposal;
+    if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
+      sendCommand('robot-input-action', { type: 'move', x: p.x, y: p.y });
+      sendCommand('robot-input-action', { type: 'mouse_down', button: 'left', x: p.x, y: p.y });
+      sendCommand('robot-input-action', { type: 'mouse_up', button: 'left', x: p.x, y: p.y });
+      setCopilotSteps((prev) => [...prev, `CLICK (${p.x?.toFixed(2)}, ${p.y?.toFixed(2)}) - ${p.reasoning}`]);
+      addToast('Executed approved click on remote machine', 'success');
+    } else if (p.action === 'type' && p.text) {
+      for (const ch of p.text) {
+        sendCommand('robot-input-action', { type: 'key', key: ch });
+      }
+      setCopilotSteps((prev) => [...prev, `TYPE "${p.text}" - ${p.reasoning}`]);
+      addToast('Executed approved text input on remote machine', 'success');
+    } else if (p.action === 'key' && p.key) {
+      sendCommand('robot-input-action', { type: 'key', key: p.key });
+      setCopilotSteps((prev) => [...prev, `KEY ${p.key} - ${p.reasoning}`]);
+      addToast(`Pressed ${p.key} on remote machine`, 'success');
+    } else if (p.action === 'scroll') {
+      sendCommand('robot-input-action', { type: 'scroll', deltaX: 0, deltaY: p.scrollDeltaY || 3 });
+      setCopilotSteps((prev) => [...prev, `SCROLL (${p.scrollDeltaY || 3}) - ${p.reasoning}`]);
+      addToast('Executed approved scroll on remote machine', 'success');
+    } else if (p.action === 'run_playbook') {
+      setCopilotSteps((prev) => [...prev, `PLAYBOOK ${p.playbookId} - ${p.reasoning}`]);
+      addToast(`Recommended OS playbook: ${p.playbookId} (run from Fleet Devices)`, 'info');
+    } else if (p.action === 'done') {
+      setCopilotSteps((prev) => [...prev, `DONE - ${p.reasoning}`]);
+      addToast('AI Co-Pilot reports goal complete', 'success');
+    } else {
+      setCopilotSteps((prev) => [...prev, `ESCALATE - ${p.reasoning}`]);
+      addToast('AI Co-Pilot recommends manual technician control', 'info');
+    }
+    setPendingProposal(null);
+  };
+
   const handleSaveSolution = async (solutionData: Omit<Solution, 'id'>) => {
     try {
       const finalSolutionData = {
@@ -466,6 +575,19 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               {isRecording ? <StopIcon className="w-3.5 h-3.5" /> : <span className="w-2 h-2 rounded-full bg-red-600" />}
               {isRecording ? 'Save playbook' : 'Record steps'}
             </button>
+            {isCloudMode && (
+              <button
+                type="button"
+                onClick={() => setIsCopilotOpen((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+                  isCopilotOpen
+                    ? 'bg-[#111113] text-white border-[#111113] dark:bg-white dark:text-[#09090B]'
+                    : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+                }`}
+              >
+                {isCopilotOpen ? 'Hide AI Co-Pilot' : 'AI Co-Pilot'}
+              </button>
+            )}
             <button
               onClick={() => {
                 apiClient?.sendRealtime('remote:end', { toUserId: remotePeerUserId });
@@ -495,19 +617,127 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           </div>
         )}
 
-        <div
-          ref={viewRef}
-          tabIndex={0}
-          className="flex-1 bg-[#09090B] rounded-lg border border-[#26262B] overflow-hidden relative focus:outline-none"
-        >
-          <video ref={videoRef} autoPlay className="w-full h-full object-contain" />
-          {isRecording && (
-            <div className="absolute top-3 right-3 flex items-center gap-2 px-2.5 py-1 bg-[#111113]/90 rounded border border-[#26262B]">
-              <span className="w-1.5 h-1.5 bg-red-500 rounded-full" />
-              <span className="text-[10px] font-mono text-white uppercase">
-                REC ({recordedActions.length})
-              </span>
-            </div>
+        <div className="flex-1 flex gap-3 min-h-0">
+          <div
+            ref={viewRef}
+            tabIndex={0}
+            className="flex-1 bg-[#09090B] rounded-lg border border-[#26262B] overflow-hidden relative focus:outline-none"
+          >
+            <video ref={videoRef} autoPlay className="w-full h-full object-contain" />
+            {pendingProposal?.action === 'click' &&
+              typeof pendingProposal.x === 'number' &&
+              typeof pendingProposal.y === 'number' && (
+                <div
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                  style={{
+                    left: `${pendingProposal.x * 100}%`,
+                    top: `${pendingProposal.y * 100}%`,
+                  }}
+                >
+                  <div className="w-9 h-9 rounded-full border-2 border-[#2563EB] bg-[#2563EB]/20 flex items-center justify-center">
+                    <div className="w-2 h-2 rounded-full bg-[#2563EB]" />
+                  </div>
+                  <div className="mt-1 px-1.5 py-0.5 rounded bg-[#111113]/90 text-white font-mono text-[10px] whitespace-nowrap">
+                    AI TARGET ({pendingProposal.x.toFixed(2)}, {pendingProposal.y.toFixed(2)})
+                  </div>
+                </div>
+              )}
+            {isRecording && (
+              <div className="absolute top-3 right-3 flex items-center gap-2 px-2.5 py-1 bg-[#111113]/90 rounded border border-[#26262B]">
+                <span className="w-1.5 h-1.5 bg-red-500 rounded-full" />
+                <span className="text-[10px] font-mono text-white uppercase">
+                  REC ({recordedActions.length})
+                </span>
+              </div>
+            )}
+          </div>
+
+          {isCopilotOpen && (
+            <Card className="w-80 shrink-0 p-4 flex flex-col gap-3 overflow-y-auto">
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                  Computer-Use Co-Pilot
+                </div>
+                <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+                  Captures a 10x10 grid-grounded frame and proposes one human-approved action at a time.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <textarea
+                  rows={2}
+                  value={copilotGoal}
+                  onChange={(e) => setCopilotGoal(e.target.value)}
+                  placeholder="e.g. Click Disconnect on WireGuard VPN or disable Outlook Work Offline"
+                  className="w-full px-2.5 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none resize-none"
+                />
+                <button
+                  type="button"
+                  disabled={!copilotGoal.trim() || isPlanningStep}
+                  onClick={() => void handlePlanCopilotStep()}
+                  className="w-full py-1.5 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                >
+                  {isPlanningStep ? 'Analyzing frame...' : 'Capture & Plan Next Step'}
+                </button>
+              </div>
+
+              {pendingProposal && (
+                <div className="p-3 rounded-md border border-[#2563EB]/40 bg-[#FAF9F7] dark:bg-[#18181B] space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="uppercase text-[#2563EB] font-semibold">
+                      {pendingProposal.action}
+                    </span>
+                    {typeof pendingProposal.x === 'number' && typeof pendingProposal.y === 'number' && (
+                      <span className="text-[#71717A]">
+                        ({pendingProposal.x.toFixed(2)}, {pendingProposal.y.toFixed(2)})
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#111113] dark:text-[#F4F4F5] leading-relaxed">
+                    {pendingProposal.reasoning}
+                  </p>
+                  {pendingProposal.text && (
+                    <code className="block px-2 py-1 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[11px]">
+                      {pendingProposal.text}
+                    </code>
+                  )}
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleApproveProposal}
+                      className="flex-1 py-1.5 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90"
+                    >
+                      Approve &amp; Execute
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingProposal(null)}
+                      className="px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#52525B] dark:text-[#A1A1AA]"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {copilotSteps.length > 0 && (
+                <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Step Log ({copilotSteps.length})
+                  </div>
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {copilotSteps.map((s, i) => (
+                      <div
+                        key={i}
+                        className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B]"
+                      >
+                        {i + 1}. {s}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Card>
           )}
         </div>
 

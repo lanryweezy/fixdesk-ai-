@@ -445,14 +445,14 @@ export const Settings: React.FC<SettingsProps> = ({
   const tabs: Array<{ id: SettingsTab; label: string; visible: boolean }> = [
     { id: 'general', label: 'General', visible: true },
     { id: 'ai', label: 'AI Engine', visible: role === 'admin' },
-    { id: 'billing', label: 'Billing & License', visible: Boolean(apiClient && authSession) },
-    { id: 'team', label: 'Team & Bots', visible: Boolean(apiClient && authSession) },
+    { id: 'billing', label: 'Billing & License', visible: Boolean(apiClient && authSession && isOrgAdmin) },
+    { id: 'team', label: 'Team & Bots', visible: Boolean(apiClient && authSession && role === 'admin') },
     {
       id: 'integrations',
       label: 'SSO & Integrations',
       visible: Boolean(apiClient && authSession && isOrgAdmin),
     },
-    { id: 'agent', label: 'Endpoint Agent', visible: true },
+    { id: 'agent', label: 'Endpoint Agent', visible: role === 'admin' },
   ];
 
   const visibleTabs = tabs.filter((t) => t.visible);

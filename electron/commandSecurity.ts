@@ -24,6 +24,9 @@ const PLATFORM_ALLOWLIST: Record<string, string[]> = {
     'tasklist',
     'nslookup',
     'tracert',
+    'arp',
+    'sc',
+    'winget',
   ],
   darwin: [
     'ping',
@@ -37,6 +40,10 @@ const PLATFORM_ALLOWLIST: Record<string, string[]> = {
     'nslookup',
     'scutil',
     'sw_vers',
+    'dscacheutil',
+    'networksetup',
+    'lpstat',
+    'brew',
   ],
   linux: [
     'ping',
@@ -54,6 +61,8 @@ const PLATFORM_ALLOWLIST: Record<string, string[]> = {
     'uname',
     'systemctl',
     'journalctl',
+    'resolvectl',
+    'lpstat',
   ],
 };
 
@@ -101,6 +110,42 @@ export function parseAndValidateCommand(
     return {
       ok: false,
       reason: "Only read-only 'systemctl status <unit>' is permitted in the diagnostic shell.",
+    };
+  }
+  if (executable === 'sc' && args[0]?.toLowerCase() !== 'query') {
+    return {
+      ok: false,
+      reason: "Only read-only 'sc query <service>' is permitted in the diagnostic shell.",
+    };
+  }
+  if (executable === 'winget' && args[0]?.toLowerCase() !== 'list') {
+    return {
+      ok: false,
+      reason: "Only read-only 'winget list' is permitted in the diagnostic shell.",
+    };
+  }
+  if (executable === 'brew' && args[0]?.toLowerCase() !== 'list') {
+    return {
+      ok: false,
+      reason: "Only read-only 'brew list' is permitted in the diagnostic shell.",
+    };
+  }
+  if (executable === 'dscacheutil' && args[0] !== '-flushcache') {
+    return {
+      ok: false,
+      reason: "Only 'dscacheutil -flushcache' is permitted.",
+    };
+  }
+  if (executable === 'networksetup' && args[0] !== '-listallnetworkservices') {
+    return {
+      ok: false,
+      reason: "Only 'networksetup -listallnetworkservices' is permitted.",
+    };
+  }
+  if (executable === 'resolvectl' && !['status', 'flush-caches'].includes(args[0] || '')) {
+    return {
+      ok: false,
+      reason: "Only 'resolvectl status' or 'resolvectl flush-caches' is permitted.",
     };
   }
 

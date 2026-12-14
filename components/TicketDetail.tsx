@@ -44,6 +44,10 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
   const [isRequesting, setIsRequesting] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isAutoResolving, setIsAutoResolving] = useState(false);
+  const [isVerifyingAi, setIsVerifyingAi] = useState(false);
+  const [isSyncingChannels, setIsSyncingChannels] = useState(false);
+  const [identityTargetEmail, setIdentityTargetEmail] = useState('');
+  const [isRunningIdentity, setIsRunningIdentity] = useState(false);
   const [isResolutionModalOpen, setIsResolutionModalOpen] = useState(false);
   const [resolutionText, setResolutionText] = useState(initialTicket.resolution || '');
 
@@ -143,6 +147,94 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
       addToast(`Auto-resolve failed: ${(error as Error).message}`, 'error');
     } finally {
       setIsAutoResolving(false);
+    }
+  };
+
+  const handleVerifyAiResolution = async (verified: boolean) => {
+    const client = getActiveApiClient();
+    setIsVerifyingAi(true);
+    try {
+      if (client) {
+        const res = await client.verifyTicketResolution(ticket.id, verified);
+        setTicket(res.ticket);
+        if (onUpdate) onUpdate(res.ticket);
+        if (verified) {
+          addToast('Confirmed FixDesk AI resolution worked.', 'success');
+        } else {
+          addToast(
+            res.assignedTechnician
+              ? `Reopened and escalated to ${res.assignedTechnician}.`
+              : 'Reopened and escalated to human IT.',
+            'info'
+          );
+        }
+      } else {
+        const updated = await backend.updateTicket({
+          ...ticket,
+          status: verified ? ticket.status : TicketStatus.NEEDS_ATTENTION,
+          aiVerificationStatus: verified ? 'verified' : 'reopened',
+        });
+        setTicket(updated);
+        if (onUpdate) onUpdate(updated);
+        addToast(verified ? 'Marked verified solved' : 'Escalated to human IT', 'success');
+      }
+    } catch (err) {
+      addToast(`Verification failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setIsVerifyingAi(false);
+    }
+  };
+
+  const handleSyncToChannels = async () => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    setIsSyncingChannels(true);
+    try {
+      const res = await client.notifyTicketChannels(ticket.id);
+      if (res.deliveries.length === 0) {
+        addToast('No Slack, Teams, ClickUp, or Jira webhooks configured yet (Settings -> SSO & Integrations).', 'info');
+      } else {
+        const okCount = res.deliveries.filter((d) => d.ok).length;
+        addToast(`Synced ticket to ${okCount}/${res.deliveries.length} connected channel(s)`, 'success');
+      }
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setIsSyncingChannels(false);
+    }
+  };
+
+  const handleRunIdentityAction = async (
+    action:
+      | 'unlock_account'
+      | 'revoke_sessions'
+      | 'trigger_password_reset'
+      | 'reset_mfa'
+      | 'lookup_user_licenses'
+  ) => {
+    const client = getActiveApiClient();
+    if (!client || !identityTargetEmail.trim()) {
+      addToast('Enter the employee email address first.', 'error');
+      return;
+    }
+    setIsRunningIdentity(true);
+    try {
+      const res = await client.executeIdentityAction({
+        action,
+        targetEmail: identityTargetEmail.trim(),
+        ticketId: ticket.id,
+      });
+      addToast(res.summary, 'success');
+      const refreshedList = await client.getTickets();
+      const updated = refreshedList.find((t) => t.id === ticket.id);
+      if (updated) {
+        setTicket(updated);
+        if (onUpdate) onUpdate(updated);
+      }
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    } finally {
+      setIsRunningIdentity(false);
     }
   };
 
@@ -443,6 +535,39 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
                 <div className="text-xs text-emerald-950 dark:text-emerald-200 prose prose-sm dark:prose-invert max-w-none">
                   <ReactMarkdown>{resolution}</ReactMarkdown>
                 </div>
+                {(status === TicketStatus.AI_RESOLVED || status === TicketStatus.SELF_HEALED) && (
+                  <div className="mt-3 pt-3 border-t border-emerald-200/80 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2">
+                    {ticket.aiVerificationStatus === 'verified' ? (
+                      <span className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300">
+                        VERIFIED SOLVED BY USER
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-xs font-medium text-emerald-950 dark:text-emerald-200">
+                          Did FixDesk AI actually solve this issue?
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isVerifyingAi}
+                            onClick={() => void handleVerifyAiResolution(true)}
+                            className="px-2.5 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-[11px] font-medium hover:opacity-90 disabled:opacity-40"
+                          >
+                            Yes, Confirmed Solved
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isVerifyingAi}
+                            onClick={() => void handleVerifyAiResolution(false)}
+                            className="px-2.5 py-1 rounded border border-red-300 dark:border-red-900 bg-white dark:bg-[#131316] text-red-700 dark:text-red-400 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40"
+                          >
+                            Still Broken — Escalate to Human IT
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -750,7 +875,53 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
                 {isRequesting ? 'Connecting session...' : 'Start Remote Session'}
               </button>
             )}
+
+            {role === 'admin' && backend.isCloudMode() && (
+              <button
+                type="button"
+                onClick={() => void handleSyncToChannels()}
+                disabled={isSyncingChannels}
+                className="w-full py-2 px-3 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24] transition-colors disabled:opacity-50"
+              >
+                {isSyncingChannels ? 'Syncing...' : 'Push to Slack / Teams / ClickUp'}
+              </button>
+            )}
           </Card>
+
+          {/* Identity Quick Actions (Entra ID / Okta / Google / Simulation) */}
+          {role === 'admin' && backend.isCloudMode() && (
+            <Card className="p-5 space-y-3">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                Identity Actions (IdP)
+              </div>
+              <input
+                type="email"
+                value={identityTargetEmail}
+                onChange={(e) => setIdentityTargetEmail(e.target.value)}
+                placeholder="employee@company.com"
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  ['unlock_account', 'Unlock Account'],
+                  ['revoke_sessions', 'Revoke Sessions'],
+                  ['trigger_password_reset', 'Password Reset'],
+                  ['reset_mfa', 'Reset MFA'],
+                  ['lookup_user_licenses', 'Check Licenses'],
+                ].map(([act, label]) => (
+                  <button
+                    key={act}
+                    type="button"
+                    disabled={isRunningIdentity || !identityTargetEmail.trim()}
+                    onClick={() => void handleRunIdentityAction(act as any)}
+                    className="px-2 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] hover:border-[#111113] dark:hover:border-white text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-40 transition-colors"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Card>
+          )}
 
           {/* Matched Knowledge Base */}
           {isOpen && (

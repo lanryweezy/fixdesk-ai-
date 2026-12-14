@@ -76,6 +76,42 @@ export const BUILTIN_PLAYBOOKS: RemediationPlaybook[] = [
       linux: ['uname -a', 'uptime', 'df -h'],
     },
   },
+  {
+    id: 'pb-dns-repair',
+    name: 'DNS Cache Flush & Resolver Repair',
+    category: 'Network',
+    description: 'Flushes stale OS DNS cache entries and verifies external name resolution cleanly.',
+    risk: 'low',
+    commandsByPlatform: {
+      win32: ['ipconfig /flushdns', 'nslookup google.com'],
+      darwin: ['dscacheutil -flushcache', 'scutil --dns'],
+      linux: ['resolvectl status', 'nslookup google.com'],
+    },
+  },
+  {
+    id: 'pb-printer-spooler',
+    name: 'Print Spooler & Queue Check',
+    category: 'System',
+    description: 'Inspects OS print spooler service health and active print queues.',
+    risk: 'low',
+    commandsByPlatform: {
+      win32: ['sc query spooler'],
+      darwin: ['lpstat -p'],
+      linux: ['lpstat -p'],
+    },
+  },
+  {
+    id: 'pb-software-inventory',
+    name: 'Installed Software Inventory',
+    category: 'System',
+    description: 'Enumerates installed packages cleanly for troubleshooting version mismatches.',
+    risk: 'low',
+    commandsByPlatform: {
+      win32: ['winget list'],
+      darwin: ['brew list', 'sw_vers'],
+      linux: ['uname -a', 'df -h'],
+    },
+  },
 ];
 
 export function getPlaybookCommandsForPlatform(
@@ -158,6 +194,7 @@ export async function proposeComputerUseStep(
       You are FixDesk AI's safe IT Computer-Use planner on OS "${params.platform}".
       GOAL: ${scrubPII(params.goal)}
       PREVIOUS STEPS: ${JSON.stringify(params.previousSteps || [])}
+      NOTE ON COORDINATES: The attached screenshot has a faint 10x10 coordinate grid labeled 0.1 to 0.9 on both X (left-to-right) and Y (top-to-bottom) axes. Read the grid lines directly to target the exact center of buttons/inputs with <= 0.01 precision.
       AVAILABLE DETERMINISTIC PLAYBOOKS (ALWAYS prefer these over GUI clicking when applicable):
       ${playbooksSummary}
 
