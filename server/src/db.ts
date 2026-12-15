@@ -159,6 +159,27 @@ export function createDatabase(dbPath: string): DatabaseSync {
       FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS computer_use_steps (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      ticket_id TEXT,
+      actor_name TEXT NOT NULL,
+      goal TEXT NOT NULL,
+      step_index INTEGER NOT NULL DEFAULT 1,
+      action TEXT NOT NULL,
+      target_label TEXT,
+      coords_json TEXT,
+      risk_level TEXT NOT NULL DEFAULT 'low',
+      confidence REAL NOT NULL DEFAULT 0.0,
+      decision TEXT NOT NULL DEFAULT 'proposed',
+      screen_diff_pct REAL,
+      reasoning TEXT,
+      provider_used TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_users_org ON users(organization_id);
     CREATE INDEX IF NOT EXISTS idx_devices_org ON devices(organization_id);
     CREATE INDEX IF NOT EXISTS idx_tickets_org ON tickets(organization_id);
@@ -167,6 +188,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_rules_org ON automation_rules(organization_id);
     CREATE INDEX IF NOT EXISTS idx_audit_org ON audit_logs(organization_id);
     CREATE INDEX IF NOT EXISTS idx_commands_device ON device_commands(device_id, status);
+    CREATE INDEX IF NOT EXISTS idx_cu_steps_org ON computer_use_steps(organization_id, created_at);
   `);
 
   return db;

@@ -134,7 +134,7 @@ describe('Enterprise Upgrades: Closed-Loop Verification, Computer-Use, Playbooks
       });
       const cu = await cuRes.json();
       expect(cu.action).toBe('run_playbook');
-      expect(cu.playbookId).toBe('pb-net-diag');
+      expect(cu.playbookId).toBe('pb-dns-repair');
       expect(cu.requiresApproval).toBe(true);
 
       // 3. Expanded Playbooks List

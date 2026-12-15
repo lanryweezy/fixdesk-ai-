@@ -555,22 +555,125 @@ export class FixDeskApiClient {
     goal: string;
     platform?: string;
     screenshotBase64?: string;
+    previousScreenshotBase64?: string;
     previousSteps?: string[];
-  }) {
-    return this.request<{
-      action: 'run_playbook' | 'click' | 'type' | 'key' | 'scroll' | 'done' | 'escalate';
-      requiresApproval: true;
-      reasoning: string;
-      playbookId?: string;
+    stepHistory?: Array<{
+      action: string;
+      targetLabel?: string;
       x?: number;
       y?: number;
       text?: string;
       key?: string;
+      modifiers?: string[];
+      screenDiffPct?: number;
+      decision?: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
+      reasoning?: string;
+    }>;
+    lastScreenDiffPct?: number;
+    screenResolution?: { width: number; height: number };
+    sessionId?: string;
+    ticketId?: string;
+  }) {
+    return this.request<{
+      stepId?: string;
+      action:
+        | 'run_playbook'
+        | 'click'
+        | 'double_click'
+        | 'right_click'
+        | 'drag'
+        | 'type'
+        | 'key'
+        | 'hotkey'
+        | 'scroll'
+        | 'wait'
+        | 'done'
+        | 'escalate';
+      requiresApproval: true;
+      autoApproveEligible: boolean;
+      riskLevel: 'low' | 'medium' | 'high';
+      safetyReason: string;
+      blockedBySafety?: boolean;
+      confidence: number;
+      reasoning: string;
+      targetLabel?: string;
+      expectedOutcome?: string;
+      playbookId?: string;
+      x?: number;
+      y?: number;
+      fromX?: number;
+      fromY?: number;
+      text?: string;
+      pressEnter?: boolean;
+      key?: string;
+      modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
       scrollDeltaY?: number;
+      scrollDeltaX?: number;
+      waitMs?: number;
+      needsZoomRefine?: boolean;
+      zoomBox?: { x: number; y: number; width: number; height: number };
+      alternativeShortcut?: string;
+      stuckWarning?: string;
+      providerUsed: string;
     }>('/api/ai/computer-use-step', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+  refineComputerUseTarget(payload: {
+    goal: string;
+    targetLabel: string;
+    cropBox: { x: number; y: number; width: number; height: number };
+    croppedScreenshotBase64?: string;
+    initialX?: number;
+    initialY?: number;
+  }) {
+    return this.request<{
+      x: number;
+      y: number;
+      localX: number;
+      localY: number;
+      confidence: number;
+      reasoning: string;
+      refinedByVision: boolean;
+    }>('/api/ai/computer-use-refine', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  recordComputerUseDecision(payload: {
+    stepId?: string;
+    decision: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
+    screenDiffPct?: number;
+    x?: number;
+    y?: number;
+  }) {
+    return this.request<{ ok: boolean }>('/api/ai/computer-use-record', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  listComputerUseHistory(limit = 40) {
+    return this.request<
+      Array<{
+        id: string;
+        sessionId: string;
+        ticketId?: string;
+        actorName: string;
+        goal: string;
+        stepIndex: number;
+        action: string;
+        targetLabel?: string;
+        coords?: { x: number; y: number; fromX?: number; fromY?: number };
+        riskLevel: string;
+        confidence: number;
+        decision: string;
+        screenDiffPct: number | null;
+        reasoning?: string;
+        providerUsed?: string;
+        createdAt: string;
+      }>
+    >(`/api/computer-use/history?limit=${encodeURIComponent(String(limit))}`);
   }
 
   // Enterprise SSO, SCIM & Integrations

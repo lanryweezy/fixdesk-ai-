@@ -10,19 +10,28 @@ export interface InputAction {
     | 'click'
     | 'right_click'
     | 'double_click'
+    | 'drag'
     | 'mouse_down'
     | 'mouse_up'
     | 'key'
+    | 'hotkey'
     | 'type'
-    | 'scroll';
+    | 'scroll'
+    | 'wait';
   x?: number;
   y?: number;
+  fromX?: number;
+  fromY?: number;
   button?: 'left' | 'right' | 'middle';
   key?: string;
   modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+  keys?: string[];
   text?: string;
+  pressEnter?: boolean;
   deltaX?: number;
   deltaY?: number;
+  durationMs?: number;
+  steps?: number;
 }
 
 export interface InputDriverStatus {
@@ -178,13 +187,20 @@ export class SidecarInputDriver implements InputDriver {
       ...action,
       x: typeof action.x === 'number' ? Math.max(0, Math.min(1, action.x)) : undefined,
       y: typeof action.y === 'number' ? Math.max(0, Math.min(1, action.y)) : undefined,
+      fromX: typeof action.fromX === 'number' ? Math.max(0, Math.min(1, action.fromX)) : undefined,
+      fromY: typeof action.fromY === 'number' ? Math.max(0, Math.min(1, action.fromY)) : undefined,
+      durationMs:
+        typeof action.durationMs === 'number'
+          ? Math.max(0, Math.min(5000, Math.round(action.durationMs)))
+          : undefined,
     };
 
     const proc = this.ensureProcess();
     return new Promise((resolve) => {
+      const timeoutMs = action.type === 'wait' || action.type === 'drag' ? 7000 : 3000;
       const timer = setTimeout(() => {
         resolve({ ok: false, error: 'Input sidecar timed out' });
-      }, 3000);
+      }, timeoutMs);
 
       this.pendingQueue.push((res) => {
         clearTimeout(timer);

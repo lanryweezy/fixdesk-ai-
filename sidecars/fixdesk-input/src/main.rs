@@ -1,6 +1,8 @@
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
+use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -9,12 +11,18 @@ struct InputAction {
     action_type: String,
     x: Option<f64>,
     y: Option<f64>,
+    from_x: Option<f64>,
+    from_y: Option<f64>,
     button: Option<String>,
     key: Option<String>,
     modifiers: Option<Vec<String>>,
+    keys: Option<Vec<String>>,
     text: Option<String>,
+    press_enter: Option<bool>,
     delta_x: Option<i32>,
     delta_y: Option<i32>,
+    duration_ms: Option<u64>,
+    steps: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -28,6 +36,8 @@ struct ActionResponse {
     platform: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     display: Option<(i32, i32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<(i32, i32)>,
 }
 
 fn ok_response() -> ActionResponse {
@@ -37,6 +47,7 @@ fn ok_response() -> ActionResponse {
         driver: None,
         platform: None,
         display: None,
+        cursor: None,
     }
 }
 
@@ -47,6 +58,7 @@ fn err_response(msg: impl Into<String>) -> ActionResponse {
         driver: None,
         platform: None,
         display: None,
+        cursor: None,
     }
 }
 
@@ -56,6 +68,24 @@ fn clamp_normalized_coord(norm: f64, span: i32) -> i32 {
     }
     let clamped = norm.clamp(0.0, 1.0);
     (clamped * (span - 1) as f64).round() as i32
+}
+
+fn interpolate_drag_points(
+    start_x: i32,
+    start_y: i32,
+    end_x: i32,
+    end_y: i32,
+    steps: u32,
+) -> Vec<(i32, i32)> {
+    let clamped_steps = steps.clamp(2, 60);
+    let mut points = Vec::with_capacity(clamped_steps as usize);
+    for i in 1..=clamped_steps {
+        let t = i as f64 / clamped_steps as f64;
+        let px = (start_x as f64 + (end_x - start_x) as f64 * t).round() as i32;
+        let py = (start_y as f64 + (end_y - start_y) as f64 * t).round() as i32;
+        points.push((px, py));
+    }
+    points
 }
 
 fn map_button(name: Option<&str>) -> Button {
@@ -68,37 +98,39 @@ fn map_button(name: Option<&str>) -> Button {
 
 fn map_dom_key(key_name: &str) -> Option<Key> {
     match key_name {
-        "Enter" | "Return" => Some(Key::Return),
-        "Backspace" => Some(Key::Backspace),
-        "Tab" => Some(Key::Tab),
-        "Escape" | "Esc" => Some(Key::Escape),
-        " " | "Space" | "Spacebar" => Some(Key::Space),
-        "Delete" | "Del" => Some(Key::Delete),
-        "Home" => Some(Key::Home),
-        "End" => Some(Key::End),
-        "PageUp" => Some(Key::PageUp),
-        "PageDown" => Some(Key::PageDown),
-        "ArrowUp" | "Up" => Some(Key::UpArrow),
-        "ArrowDown" | "Down" => Some(Key::DownArrow),
-        "ArrowLeft" | "Left" => Some(Key::LeftArrow),
-        "ArrowRight" | "Right" => Some(Key::RightArrow),
-        "Control" | "Ctrl" => Some(Key::Control),
-        "Shift" => Some(Key::Shift),
-        "Alt" | "Option" => Some(Key::Alt),
-        "Meta" | "Super" | "Command" | "OS" => Some(Key::Meta),
+        "Enter" | "Return" | "enter" | "return" => Some(Key::Return),
+        "Backspace" | "backspace" => Some(Key::Backspace),
+        "Tab" | "tab" => Some(Key::Tab),
+        "Escape" | "Esc" | "escape" | "esc" => Some(Key::Escape),
+        " " | "Space" | "Spacebar" | "space" => Some(Key::Space),
+        "Delete" | "Del" | "delete" | "del" => Some(Key::Delete),
+        "Home" | "home" => Some(Key::Home),
+        "End" | "end" => Some(Key::End),
+        "PageUp" | "pageup" => Some(Key::PageUp),
+        "PageDown" | "pagedown" => Some(Key::PageDown),
+        "ArrowUp" | "Up" | "up" => Some(Key::UpArrow),
+        "ArrowDown" | "Down" | "down" => Some(Key::DownArrow),
+        "ArrowLeft" | "Left" | "left" => Some(Key::LeftArrow),
+        "ArrowRight" | "Right" | "right" => Some(Key::RightArrow),
+        "Control" | "Ctrl" | "ctrl" | "control" => Some(Key::Control),
+        "Shift" | "shift" => Some(Key::Shift),
+        "Alt" | "Option" | "alt" | "option" => Some(Key::Alt),
+        "Meta" | "Super" | "Command" | "OS" | "Win" | "win" | "cmd" | "meta" | "super" => {
+            Some(Key::Meta)
+        }
         "CapsLock" => Some(Key::CapsLock),
-        "F1" => Some(Key::F1),
-        "F2" => Some(Key::F2),
-        "F3" => Some(Key::F3),
-        "F4" => Some(Key::F4),
-        "F5" => Some(Key::F5),
-        "F6" => Some(Key::F6),
-        "F7" => Some(Key::F7),
-        "F8" => Some(Key::F8),
-        "F9" => Some(Key::F9),
-        "F10" => Some(Key::F10),
-        "F11" => Some(Key::F11),
-        "F12" => Some(Key::F12),
+        "F1" | "f1" => Some(Key::F1),
+        "F2" | "f2" => Some(Key::F2),
+        "F3" | "f3" => Some(Key::F3),
+        "F4" | "f4" => Some(Key::F4),
+        "F5" | "f5" => Some(Key::F5),
+        "F6" | "f6" => Some(Key::F6),
+        "F7" | "f7" => Some(Key::F7),
+        "F8" | "f8" => Some(Key::F8),
+        "F9" | "f9" => Some(Key::F9),
+        "F10" | "f10" => Some(Key::F10),
+        "F11" | "f11" => Some(Key::F11),
+        "F12" | "f12" => Some(Key::F12),
         other => {
             let mut chars = other.chars();
             match (chars.next(), chars.next()) {
@@ -114,23 +146,69 @@ fn map_modifier(name: &str) -> Option<Key> {
         "ctrl" | "control" => Some(Key::Control),
         "shift" => Some(Key::Shift),
         "alt" | "option" => Some(Key::Alt),
-        "meta" | "cmd" | "command" | "super" | "win" => Some(Key::Meta),
+        "meta" | "cmd" | "command" | "super" | "win" | "os" => Some(Key::Meta),
         _ => None,
     }
 }
 
+fn resolve_abs_point(enigo: &Enigo, x: f64, y: f64) -> Result<(i32, i32), String> {
+    let (width, height) = enigo
+        .main_display()
+        .map_err(|e| format!("Failed to read display dimensions: {e}"))?;
+    Ok((clamp_normalized_coord(x, width), clamp_normalized_coord(y, height)))
+}
+
 fn move_if_present(enigo: &mut Enigo, x: Option<f64>, y: Option<f64>) -> Result<(), String> {
     if let (Some(nx), Some(ny)) = (x, y) {
-        let (width, height) = enigo
-            .main_display()
-            .map_err(|e| format!("Failed to read display dimensions: {e}"))?;
-        let abs_x = clamp_normalized_coord(nx, width);
-        let abs_y = clamp_normalized_coord(ny, height);
+        let (abs_x, abs_y) = resolve_abs_point(enigo, nx, ny)?;
         enigo
             .move_mouse(abs_x, abs_y, Coordinate::Abs)
             .map_err(|e| format!("Failed to move mouse: {e}"))?;
     }
     Ok(())
+}
+
+fn execute_hotkey_chord(enigo: &mut Enigo, keys: &[String]) -> Result<(), String> {
+    if keys.is_empty() {
+        return Err("Hotkey requires at least one key".to_string());
+    }
+    if keys.len() == 1 {
+        let mapped = map_dom_key(&keys[0])
+            .ok_or_else(|| format!("Unsupported key name: {}", keys[0]))?;
+        return enigo
+            .key(mapped, Direction::Click)
+            .map_err(|e| format!("Failed to tap key {}: {e}", keys[0]));
+    }
+
+    let mut held = Vec::new();
+    let (mods, final_key_slice) = keys.split_at(keys.len() - 1);
+    let final_key_name = &final_key_slice[0];
+    let final_mapped = map_dom_key(final_key_name)
+        .ok_or_else(|| format!("Unsupported hotkey target: {final_key_name}"))?;
+
+    for m in mods {
+        let mod_key = map_modifier(m)
+            .or_else(|| map_dom_key(m))
+            .ok_or_else(|| format!("Unsupported modifier key: {m}"))?;
+        if let Err(e) = enigo.key(mod_key, Direction::Press) {
+            for prev in held.into_iter().rev() {
+                let _ = enigo.key(prev, Direction::Release);
+            }
+            return Err(format!("Failed to hold modifier {m}: {e}"));
+        }
+        held.push(mod_key);
+    }
+
+    thread::sleep(Duration::from_millis(15));
+    let tap_res = enigo
+        .key(final_mapped, Direction::Click)
+        .map_err(|e| format!("Failed to tap hotkey {final_key_name}: {e}"));
+    thread::sleep(Duration::from_millis(15));
+
+    for prev in held.into_iter().rev() {
+        let _ = enigo.key(prev, Direction::Release);
+    }
+    tap_res
 }
 
 fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), String> {
@@ -160,9 +238,52 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             enigo
                 .button(Button::Left, Direction::Click)
                 .map_err(|e| format!("Failed first click: {e}"))?;
+            thread::sleep(Duration::from_millis(45));
             enigo
                 .button(Button::Left, Direction::Click)
                 .map_err(|e| format!("Failed second click: {e}"))
+        }
+        "drag" => {
+            let fx = action
+                .from_x
+                .ok_or_else(|| "Missing fromX coordinate for drag".to_string())?;
+            let fy = action
+                .from_y
+                .ok_or_else(|| "Missing fromY coordinate for drag".to_string())?;
+            let tx = action
+                .x
+                .ok_or_else(|| "Missing target x coordinate for drag".to_string())?;
+            let ty = action
+                .y
+                .ok_or_else(|| "Missing target y coordinate for drag".to_string())?;
+            let (sx, sy) = resolve_abs_point(enigo, fx, fy)?;
+            let (ex, ey) = resolve_abs_point(enigo, tx, ty)?;
+            let btn = map_button(action.button.as_deref());
+
+            enigo
+                .move_mouse(sx, sy, Coordinate::Abs)
+                .map_err(|e| format!("Failed to move to drag origin: {e}"))?;
+            thread::sleep(Duration::from_millis(25));
+            enigo
+                .button(btn, Direction::Press)
+                .map_err(|e| format!("Failed to press drag button: {e}"))?;
+
+            let points = interpolate_drag_points(sx, sy, ex, ey, action.steps.unwrap_or(14));
+            let mut drag_err: Option<String> = None;
+            for (px, py) in points {
+                if let Err(e) = enigo.move_mouse(px, py, Coordinate::Abs) {
+                    drag_err = Some(format!("Drag move failed: {e}"));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+            let release_res = enigo
+                .button(btn, Direction::Release)
+                .map_err(|e| format!("Failed to release drag button: {e}"));
+            if let Some(err) = drag_err {
+                return Err(err);
+            }
+            release_res
         }
         "mouse_down" => {
             move_if_present(enigo, action.x, action.y)?;
@@ -179,6 +300,7 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 .map_err(|e| format!("Failed to release mouse button: {e}"))
         }
         "scroll" => {
+            move_if_present(enigo, action.x, action.y)?;
             let dy = action.delta_y.unwrap_or(0);
             let dx = action.delta_x.unwrap_or(0);
             if dy != 0 {
@@ -193,70 +315,138 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             }
             Ok(())
         }
+        "hotkey" => {
+            let mut chord: Vec<String> = Vec::new();
+            if let Some(keys) = &action.keys {
+                chord.extend(keys.iter().cloned());
+            } else {
+                if let Some(mods) = &action.modifiers {
+                    chord.extend(mods.iter().cloned());
+                }
+                if let Some(k) = &action.key {
+                    chord.push(k.clone());
+                }
+            }
+            execute_hotkey_chord(enigo, &chord)
+        }
         "key" => {
             let key_str = action
                 .key
                 .as_deref()
                 .ok_or_else(|| "Missing 'key' field".to_string())?;
-            let mapped = map_dom_key(key_str)
-                .ok_or_else(|| format!("Unsupported key name: {key_str}"))?;
-
-            let mut held_mods = Vec::new();
-            if let Some(mods) = &action.modifiers {
-                for m in mods {
-                    if let Some(mod_key) = map_modifier(m) {
-                        if enigo.key(mod_key, Direction::Press).is_ok() {
-                            held_mods.push(mod_key);
-                        }
-                    }
-                }
-            }
-
-            let tap_res = enigo
-                .key(mapped, Direction::Click)
-                .map_err(|e| format!("Failed to tap key {key_str}: {e}"));
-
-            for mod_key in held_mods.into_iter().rev() {
-                let _ = enigo.key(mod_key, Direction::Release);
-            }
-            tap_res
+            let mut chord = action.modifiers.clone().unwrap_or_default();
+            chord.push(key_str.to_string());
+            execute_hotkey_chord(enigo, &chord)
         }
         "type" => {
             let text = action
                 .text
                 .as_deref()
                 .ok_or_else(|| "Missing 'text' field".to_string())?;
+            if action.x.is_some() && action.y.is_some() {
+                move_if_present(enigo, action.x, action.y)?;
+                enigo
+                    .button(Button::Left, Direction::Click)
+                    .map_err(|e| format!("Failed to click before typing: {e}"))?;
+                thread::sleep(Duration::from_millis(60));
+            }
             enigo
                 .text(text)
-                .map_err(|e| format!("Failed to type text: {e}"))
+                .map_err(|e| format!("Failed to type text: {e}"))?;
+            if action.press_enter.unwrap_or(false) {
+                thread::sleep(Duration::from_millis(40));
+                enigo
+                    .key(Key::Return, Direction::Click)
+                    .map_err(|e| format!("Failed to press Enter after typing: {e}"))?;
+            }
+            Ok(())
+        }
+        "wait" => {
+            let ms = action.duration_ms.unwrap_or(500).min(5000);
+            thread::sleep(Duration::from_millis(ms));
+            Ok(())
         }
         other => Err(format!("Unknown input action type: {other}")),
     }
 }
 
+fn validate_dry_run(action: &InputAction) -> Result<(), String> {
+    match action.action_type.as_str() {
+        "move" => {
+            if action.x.is_none() || action.y.is_none() {
+                return Err("Missing normalized x or y coordinate for move action".to_string());
+            }
+        }
+        "drag" => {
+            if action.from_x.is_none()
+                || action.from_y.is_none()
+                || action.x.is_none()
+                || action.y.is_none()
+            {
+                return Err("Drag requires fromX, fromY, x, and y coordinates".to_string());
+            }
+        }
+        "key" => {
+            let key_str = action
+                .key
+                .as_deref()
+                .ok_or_else(|| "Missing 'key' field for key action".to_string())?;
+            if map_dom_key(key_str).is_none() {
+                return Err(format!("Unsupported key: {key_str}"));
+            }
+        }
+        "hotkey" => {
+            let mut chord: Vec<String> = Vec::new();
+            if let Some(keys) = &action.keys {
+                chord.extend(keys.iter().cloned());
+            } else {
+                if let Some(mods) = &action.modifiers {
+                    chord.extend(mods.iter().cloned());
+                }
+                if let Some(k) = &action.key {
+                    chord.push(k.clone());
+                }
+            }
+            if chord.is_empty() {
+                return Err("Hotkey requires at least one key".to_string());
+            }
+            for k in &chord {
+                if map_modifier(k).is_none() && map_dom_key(k).is_none() {
+                    return Err(format!("Unsupported hotkey member: {k}"));
+                }
+            }
+        }
+        "type" => {
+            if action.text.is_none() {
+                return Err("Missing 'text' field for type action".to_string());
+            }
+        }
+        "click" | "right_click" | "double_click" | "mouse_down" | "mouse_up" | "scroll"
+        | "wait" => {}
+        other => return Err(format!("Unknown input action type: {other}")),
+    }
+    Ok(())
+}
+
 fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> ActionResponse {
     if action.action_type == "ping" {
         let display = enigo.main_display().ok();
+        let cursor = enigo.location().ok();
         return ActionResponse {
             ok: true,
             error: None,
             driver: Some("fixdesk-input"),
             platform: Some(std::env::consts::OS),
             display,
+            cursor,
         };
     }
 
     if dry_run {
-        if action.action_type == "key" {
-            let key_str = match action.key.as_deref() {
-                Some(k) => k,
-                None => return err_response("Missing 'key' field for key action"),
-            };
-            if map_dom_key(key_str).is_none() {
-                return err_response(format!("Unsupported key: {key_str}"));
-            }
-        }
-        return ok_response();
+        return match validate_dry_run(action) {
+            Ok(()) => ok_response(),
+            Err(msg) => err_response(msg),
+        };
     }
 
     match execute_action_inner(enigo, action) {
@@ -287,12 +477,18 @@ fn main() {
                 action_type: "ping".to_string(),
                 x: None,
                 y: None,
+                from_x: None,
+                from_y: None,
                 button: None,
                 key: None,
                 modifiers: None,
+                keys: None,
                 text: None,
+                press_enter: None,
                 delta_x: None,
                 delta_y: None,
+                duration_ms: None,
+                steps: None,
             },
             dry_run,
         );
@@ -365,6 +561,14 @@ mod tests {
     }
 
     #[test]
+    fn interpolates_drag_points_smoothly() {
+        let pts = interpolate_drag_points(100, 200, 300, 400, 4);
+        assert_eq!(pts.len(), 4);
+        assert_eq!(pts[0], (150, 250));
+        assert_eq!(pts[3], (300, 400));
+    }
+
+    #[test]
     fn maps_common_dom_keys_and_modifiers() {
         assert_eq!(map_dom_key("Enter"), Some(Key::Return));
         assert_eq!(map_dom_key("ArrowUp"), Some(Key::UpArrow));
@@ -373,14 +577,28 @@ mod tests {
         assert_eq!(map_dom_key("UnknownDeadKey"), None);
         assert_eq!(map_modifier("ctrl"), Some(Key::Control));
         assert_eq!(map_modifier("cmd"), Some(Key::Meta));
+        assert_eq!(map_modifier("win"), Some(Key::Meta));
     }
 
     #[test]
-    fn parses_json_actions_cleanly() {
-        let raw = r#"{"type":"key","key":"c","modifiers":["ctrl"]}"#;
-        let action: InputAction = serde_json::from_str(raw).expect("valid action JSON");
-        assert_eq!(action.action_type, "key");
-        assert_eq!(action.key.as_deref(), Some("c"));
-        assert_eq!(action.modifiers.unwrap(), vec!["ctrl"]);
+    fn validates_rich_actions_in_dry_run() {
+        let drag: InputAction =
+            serde_json::from_str(r#"{"type":"drag","fromX":0.1,"fromY":0.2,"x":0.6,"y":0.7}"#)
+                .expect("valid drag json");
+        assert!(validate_dry_run(&drag).is_ok());
+
+        let hotkey: InputAction =
+            serde_json::from_str(r#"{"type":"hotkey","keys":["ctrl","shift","Escape"]}"#)
+                .expect("valid hotkey json");
+        assert!(validate_dry_run(&hotkey).is_ok());
+
+        let bad_hotkey: InputAction =
+            serde_json::from_str(r#"{"type":"hotkey","keys":["UnknownDeadKey"]}"#)
+                .expect("valid json");
+        assert!(validate_dry_run(&bad_hotkey).is_err());
+
+        let wait: InputAction =
+            serde_json::from_str(r#"{"type":"wait","durationMs":1200}"#).expect("valid wait json");
+        assert!(validate_dry_run(&wait).is_ok());
     }
 }

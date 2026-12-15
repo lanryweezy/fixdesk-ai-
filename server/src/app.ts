@@ -36,8 +36,11 @@ import { parseAndValidateCommand, scrubPII } from '../../electron/commandSecurit
 import {
   BUILTIN_PLAYBOOKS,
   getPlaybookCommandsForPlatform,
-  proposeComputerUseStep,
 } from './playbooks';
+import {
+  proposeComputerUseStep,
+  refineComputerUseTarget,
+} from './computerUse';
 import {
   buildOidcAuthorizeUrl,
   discoverOidcMetadata,
@@ -2163,20 +2166,204 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     }
   );
 
-  app.post('/api/ai/computer-use-step', requireAuth, async (req, res) => {
-    const { goal, platform = 'win32', screenshotBase64, previousSteps = [] } = req.body || {};
-    if (!goal?.trim()) {
-      res.status(400).json({ error: 'goal is required.' });
-      return;
+  app.post(
+    '/api/ai/computer-use-step',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const {
+        goal,
+        platform = 'win32',
+        screenshotBase64,
+        previousScreenshotBase64,
+        previousSteps = [],
+        stepHistory = [],
+        lastScreenDiffPct,
+        screenResolution,
+        sessionId,
+        ticketId,
+      } = req.body || {};
+      if (!goal?.trim()) {
+        res.status(400).json({ error: 'goal is required.' });
+        return;
+      }
+      const proposal = await proposeComputerUseStep(getOrgAiConfig(req.auth!.orgId), {
+        goal: String(goal),
+        platform: String(platform),
+        screenshotBase64,
+        previousScreenshotBase64,
+        previousSteps: Array.isArray(previousSteps) ? previousSteps : [],
+        stepHistory: Array.isArray(stepHistory) ? stepHistory : [],
+        lastScreenDiffPct: typeof lastScreenDiffPct === 'number' ? lastScreenDiffPct : undefined,
+        screenResolution:
+          screenResolution &&
+          typeof screenResolution.width === 'number' &&
+          typeof screenResolution.height === 'number'
+            ? { width: screenResolution.width, height: screenResolution.height }
+            : undefined,
+      });
+
+      const stepId = generateId('CUSTEP');
+      const now = new Date().toISOString();
+      const stepIndex = (Array.isArray(stepHistory) ? stepHistory.length : 0) + 1;
+      const coordsJson =
+        typeof proposal.x === 'number' && typeof proposal.y === 'number'
+          ? JSON.stringify({
+              x: proposal.x,
+              y: proposal.y,
+              fromX: proposal.fromX,
+              fromY: proposal.fromY,
+            })
+          : null;
+
+      try {
+        db.prepare(
+          `INSERT INTO computer_use_steps (
+            id, organization_id, session_id, ticket_id, actor_name, goal, step_index,
+            action, target_label, coords_json, risk_level, confidence, decision,
+            reasoning, provider_used, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`
+        ).run(
+          stepId,
+          req.auth!.orgId,
+          String(sessionId || generateId('CU')),
+          ticketId ? String(ticketId) : null,
+          req.auth!.name,
+          scrubPII(String(goal).slice(0, 300)),
+          stepIndex,
+          proposal.action,
+          proposal.targetLabel || null,
+          coordsJson,
+          proposal.riskLevel,
+          proposal.confidence,
+          proposal.reasoning,
+          proposal.providerUsed,
+          now
+        );
+      } catch {
+        // Non-blocking audit persistence
+      }
+
+      if (proposal.blockedBySafety) {
+        writeAudit(
+          req.auth!.orgId,
+          req.auth!.name,
+          'COMPUTER_USE_BLOCKED',
+          scrubPII(String(goal).slice(0, 120)),
+          'Blocked',
+          proposal.safetyReason
+        );
+      }
+
+      res.json({ stepId, ...proposal });
     }
-    const proposal = await proposeComputerUseStep(getOrgAiConfig(req.auth!.orgId), {
-      goal: String(goal),
-      platform: String(platform),
-      screenshotBase64,
-      previousSteps: Array.isArray(previousSteps) ? previousSteps : [],
-    });
-    res.json(proposal);
-  });
+  );
+
+  app.post(
+    '/api/ai/computer-use-refine',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const { goal, targetLabel, cropBox, croppedScreenshotBase64, initialX, initialY } =
+        req.body || {};
+      if (
+        !cropBox ||
+        typeof cropBox.x !== 'number' ||
+        typeof cropBox.y !== 'number' ||
+        typeof cropBox.width !== 'number' ||
+        typeof cropBox.height !== 'number'
+      ) {
+        res.status(400).json({ error: 'cropBox { x, y, width, height } is required.' });
+        return;
+      }
+      const refined = await refineComputerUseTarget(getOrgAiConfig(req.auth!.orgId), {
+        goal: String(goal || 'Refine UI click target'),
+        targetLabel: String(targetLabel || 'target button'),
+        cropBox,
+        croppedScreenshotBase64:
+          typeof croppedScreenshotBase64 === 'string' ? croppedScreenshotBase64 : undefined,
+        initialX: typeof initialX === 'number' ? initialX : undefined,
+        initialY: typeof initialY === 'number' ? initialY : undefined,
+      });
+      res.json(refined);
+    }
+  );
+
+  app.post(
+    '/api/ai/computer-use-record',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const { stepId, decision, screenDiffPct, x, y } = req.body || {};
+      const validDecisions = ['approved', 'auto_approved', 'rejected', 'aborted'];
+      const cleanDecision = validDecisions.includes(decision) ? decision : 'approved';
+      const diffVal =
+        typeof screenDiffPct === 'number' && Number.isFinite(screenDiffPct)
+          ? Number(Math.max(0, Math.min(100, screenDiffPct)).toFixed(2))
+          : null;
+
+      if (stepId) {
+        const existing = db
+          .prepare('SELECT * FROM computer_use_steps WHERE id = ? AND organization_id = ?')
+          .get(String(stepId), req.auth!.orgId) as any;
+        if (existing) {
+          const nextCoords =
+            typeof x === 'number' && typeof y === 'number'
+              ? JSON.stringify({ x, y })
+              : existing.coords_json;
+          db.prepare(
+            `UPDATE computer_use_steps
+             SET decision = ?, screen_diff_pct = COALESCE(?, screen_diff_pct), coords_json = ?
+             WHERE id = ? AND organization_id = ?`
+          ).run(cleanDecision, diffVal, nextCoords, existing.id, req.auth!.orgId);
+
+          writeAudit(
+            req.auth!.orgId,
+            req.auth!.name,
+            `COMPUTER_USE_${cleanDecision.toUpperCase()}`,
+            `${existing.action}${existing.target_label ? ` (${existing.target_label})` : ''}`,
+            cleanDecision === 'rejected' || cleanDecision === 'aborted' ? 'Blocked' : 'Success',
+            diffVal !== null ? `Screen visual change: ${diffVal}%` : existing.reasoning || undefined
+          );
+        }
+      }
+      res.json({ ok: true });
+    }
+  );
+
+  app.get(
+    '/api/computer-use/history',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 40));
+      const rows = db
+        .prepare(
+          'SELECT * FROM computer_use_steps WHERE organization_id = ? ORDER BY created_at DESC LIMIT ?'
+        )
+        .all(req.auth!.orgId, limit) as any[];
+      res.json(
+        rows.map((r) => ({
+          id: r.id,
+          sessionId: r.session_id,
+          ticketId: r.ticket_id || undefined,
+          actorName: r.actor_name,
+          goal: r.goal,
+          stepIndex: r.step_index,
+          action: r.action,
+          targetLabel: r.target_label || undefined,
+          coords: r.coords_json ? JSON.parse(r.coords_json) : undefined,
+          riskLevel: r.risk_level,
+          confidence: r.confidence,
+          decision: r.decision,
+          screenDiffPct: r.screen_diff_pct,
+          reasoning: r.reasoning || undefined,
+          providerUsed: r.provider_used || undefined,
+          createdAt: r.created_at,
+        }))
+      );
+    }
+  );
 
   // --- Enterprise OIDC SSO & SCIM 2.0 Provisioning ---
 

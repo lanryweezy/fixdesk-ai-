@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Peer from 'simple-peer';
 import { RecordedAction, Solution } from '../types';
+import type { ManagedDevice } from '../services/apiClient';
 import { SaveSolutionModal } from './SaveSolutionModal';
 import { Card } from './common/Card';
 import { useToast } from '../services/ToastContext';
@@ -12,7 +13,146 @@ interface RemoteControlViewProps {
   ticketId?: string;
 }
 
+interface VideoContentRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface PendingComputerUseProposal {
+  stepId?: string;
+  action:
+    | 'run_playbook'
+    | 'click'
+    | 'double_click'
+    | 'right_click'
+    | 'drag'
+    | 'type'
+    | 'key'
+    | 'hotkey'
+    | 'scroll'
+    | 'wait'
+    | 'done'
+    | 'escalate';
+  requiresApproval: true;
+  autoApproveEligible: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+  safetyReason: string;
+  blockedBySafety?: boolean;
+  confidence: number;
+  reasoning: string;
+  targetLabel?: string;
+  expectedOutcome?: string;
+  playbookId?: string;
+  x?: number;
+  y?: number;
+  fromX?: number;
+  fromY?: number;
+  text?: string;
+  pressEnter?: boolean;
+  key?: string;
+  modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+  scrollDeltaY?: number;
+  scrollDeltaX?: number;
+  waitMs?: number;
+  needsZoomRefine?: boolean;
+  zoomBox?: { x: number; y: number; width: number; height: number };
+  alternativeShortcut?: string;
+  stuckWarning?: string;
+  providerUsed: string;
+}
+
+interface CopilotStepLog {
+  action: string;
+  targetLabel?: string;
+  x?: number;
+  y?: number;
+  text?: string;
+  key?: string;
+  modifiers?: string[];
+  screenDiffPct?: number;
+  decision: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
+  reasoning: string;
+  summary: string;
+}
+
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+const QUICK_IT_GOALS = [
+  'Flush DNS and verify network connectivity',
+  'Open Task Manager and check high CPU processes',
+  'Disable Work Offline mode in Outlook',
+  'Reconnect corporate VPN client',
+  'Check Windows sound output device settings',
+];
+
+const RISK_BADGE: Record<'low' | 'medium' | 'high', string> = {
+  low: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900',
+  medium:
+    'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900',
+  high: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900',
+};
+
+function computeVideoContentRect(
+  container: HTMLDivElement | null,
+  video: HTMLVideoElement | null
+): VideoContentRect | null {
+  if (!container) return null;
+  const cw = container.clientWidth;
+  const ch = container.clientHeight;
+  if (!cw || !ch) return null;
+  const vw = video?.videoWidth || cw;
+  const vh = video?.videoHeight || ch;
+  const containerAspect = cw / ch;
+  const videoAspect = vw / vh;
+  if (videoAspect > containerAspect) {
+    const renderedH = cw / videoAspect;
+    return { left: 0, top: (ch - renderedH) / 2, width: cw, height: renderedH };
+  }
+  const renderedW = ch * videoAspect;
+  return { left: (cw - renderedW) / 2, top: 0, width: renderedW, height: ch };
+}
+
+function captureLuminanceFingerprint(video: HTMLVideoElement | null): Uint8Array | null {
+  if (!video || !video.videoWidth || !video.videoHeight) return null;
+  const w = 64;
+  const h = 36;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const luma = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
+    luma[i] = Math.round(rgba[p] * 0.299 + rgba[p + 1] * 0.587 + rgba[p + 2] * 0.114);
+  }
+  return luma;
+}
+
+function computeFrameDiffPct(before: Uint8Array | null, after: Uint8Array | null): number | undefined {
+  if (!before || !after || before.length !== after.length || before.length === 0) return undefined;
+  let changed = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (Math.abs(before[i] - after[i]) > 14) changed++;
+  }
+  return Number(((changed / before.length) * 100).toFixed(1));
+}
+
+function computeCropBox(x: number, y: number, zoomFactor = 2.5) {
+  const width = Number((1 / zoomFactor).toFixed(4));
+  const height = Number((1 / zoomFactor).toFixed(4));
+  const left = Math.max(0, Math.min(1 - width, x - width / 2));
+  const top = Math.max(0, Math.min(1 - height, y - height / 2));
+  return {
+    x: Number(left.toFixed(4)),
+    y: Number(top.toFixed(4)),
+    width,
+    height,
+  };
+}
 
 export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }) => {
   const { addToast } = useToast();
@@ -32,23 +172,27 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [isVideoRecording, setIsVideoRecording] = useState(false);
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [qualityPreset, setQualityPreset] = useState<'low' | 'balanced' | 'hd'>('balanced');
+  const [videoRect, setVideoRect] = useState<VideoContentRect | null>(null);
 
-  // AI Computer-Use Co-Pilot state
+  // Computer-Use 2.0 Co-Pilot state
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
+  const [copilotSessionId] = useState(() => `CU-${Math.random().toString(36).slice(2, 9).toUpperCase()}`);
   const [copilotGoal, setCopilotGoal] = useState('');
-  const [copilotSteps, setCopilotSteps] = useState<string[]>([]);
+  const [copilotPlatform, setCopilotPlatform] = useState<'win32' | 'darwin' | 'linux'>('win32');
+  const [copilotMode, setCopilotMode] = useState<'step' | 'guided_auto'>('step');
+  const [copilotLog, setCopilotLog] = useState<CopilotStepLog[]>([]);
   const [isPlanningStep, setIsPlanningStep] = useState(false);
-  const [pendingProposal, setPendingProposal] = useState<{
-    action: 'run_playbook' | 'click' | 'type' | 'key' | 'scroll' | 'done' | 'escalate';
-    requiresApproval: true;
-    reasoning: string;
-    playbookId?: string;
-    x?: number;
-    y?: number;
-    text?: string;
-    key?: string;
-    scrollDeltaY?: number;
-  } | null>(null);
+  const [isRefiningTarget, setIsRefiningTarget] = useState(false);
+  const [isVerifyingAction, setIsVerifyingAction] = useState(false);
+  const [autoCountdownSec, setAutoCountdownSec] = useState<number | null>(null);
+  const [autoStepsRun, setAutoStepsRun] = useState(0);
+  const [lastFrameBase64, setLastFrameBase64] = useState<string | undefined>(undefined);
+  const [lastScreenDiffPct, setLastScreenDiffPct] = useState<number | undefined>(undefined);
+  const [pendingProposal, setPendingProposal] = useState<PendingComputerUseProposal | null>(null);
+  const [isDraggingReticle, setIsDraggingReticle] = useState(false);
+  const [orgDevices, setOrgDevices] = useState<ManagedDevice[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [isRunningPlaybook, setIsRunningPlaybook] = useState(false);
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -57,9 +201,43 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const videoRecorderRef = useRef<MediaRecorder | null>(null);
   const videoChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const autoTimerRef = useRef<number | null>(null);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
+
+  const refreshVideoRect = useCallback(() => {
+    setVideoRect(computeVideoContentRect(viewRef.current, videoRef.current));
+  }, []);
+
+  useEffect(() => {
+    if (!isConnected) return;
+    refreshVideoRect();
+    const ro = new ResizeObserver(() => refreshVideoRect());
+    if (viewRef.current) ro.observe(viewRef.current);
+    const vid = videoRef.current;
+    if (vid) vid.addEventListener('loadedmetadata', refreshVideoRect);
+    window.addEventListener('resize', refreshVideoRect);
+    return () => {
+      ro.disconnect();
+      if (vid) vid.removeEventListener('loadedmetadata', refreshVideoRect);
+      window.removeEventListener('resize', refreshVideoRect);
+    };
+  }, [isConnected, isCopilotOpen, refreshVideoRect]);
+
+  useEffect(() => {
+    if (!apiClient || !isCopilotOpen) return;
+    apiClient
+      .listDevices()
+      .then((list) => {
+        setOrgDevices(list);
+        if (!selectedDeviceId && list.length > 0) {
+          const onlineFirst = list.find((d) => d.online) || list[0];
+          setSelectedDeviceId(onlineFirst.id);
+        }
+      })
+      .catch(() => {});
+  }, [apiClient, isCopilotOpen, selectedDeviceId]);
 
   useEffect(() => {
     if (!apiClient) return;
@@ -158,6 +336,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
+        setTimeout(refreshVideoRect, 150);
       });
 
       peer.on('data', (raw) => {
@@ -203,48 +382,63 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     }
   };
 
-  const sendCommand = (channel: string, payload: any) => {
-    if (peerRef.current && isConnected) {
-      peerRef.current.send(JSON.stringify({ channel, payload }));
-      if (isRecording) {
-        const actionType = channel.replace('robot-mouse-', '').replace('robot-key-', '');
-        if (actionType === 'move' || actionType === 'click' || actionType === 'tap') {
-          const normalized = actionType === 'tap' ? 'key' : actionType;
-          setRecordedActions((prev) => [...prev, { type: normalized as any, payload }]);
+  const sendCommand = useCallback(
+    (channel: string, payload: any) => {
+      if (peerRef.current && isConnected) {
+        peerRef.current.send(JSON.stringify({ channel, payload }));
+        if (isRecording) {
+          const actionType = channel.replace('robot-mouse-', '').replace('robot-key-', '');
+          if (actionType === 'move' || actionType === 'click' || actionType === 'tap') {
+            const normalized = actionType === 'tap' ? 'key' : actionType;
+            setRecordedActions((prev) => [...prev, { type: normalized as any, payload }]);
+          }
         }
       }
-    }
-  };
+    },
+    [isConnected, isRecording]
+  );
 
+  const clientToVideoNorm = useCallback((clientX: number, clientY: number) => {
+    const view = viewRef.current;
+    if (!view) return { x: 0.5, y: 0.5 };
+    const box = view.getBoundingClientRect();
+    const content = computeVideoContentRect(view, videoRef.current) || {
+      left: 0,
+      top: 0,
+      width: box.width,
+      height: box.height,
+    };
+    const relX = clientX - box.left - content.left;
+    const relY = clientY - box.top - content.top;
+    return {
+      x: Math.max(0, Math.min(1, relX / Math.max(1, content.width))),
+      y: Math.max(0, Math.min(1, relY / Math.max(1, content.height))),
+    };
+  }, []);
+
+  // Mouse & keyboard forwarding (with exact video content box + focus guard so typing in inputs is never hijacked)
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !isConnected) return;
 
     let lastMoveSent = 0;
-
-    const getNormalizedCoords = (e: MouseEvent) => {
-      const { left, top, width, height } = view.getBoundingClientRect();
-      return {
-        x: Math.max(0, Math.min(1, (e.clientX - left) / width)),
-        y: Math.max(0, Math.min(1, (e.clientY - top) / height)),
-      };
-    };
-
     const buttonName = (btn: number): 'left' | 'right' | 'middle' =>
       btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left';
 
     const handleMouseMove = (e: MouseEvent) => {
+      if (isDraggingReticle) return;
       const now = performance.now();
       if (now - lastMoveSent < 16) return;
       lastMoveSent = now;
-      const coords = getNormalizedCoords(e);
+      const coords = clientToVideoNorm(e.clientX, e.clientY);
       sendCommand('robot-input-action', { type: 'move', ...coords });
     };
 
     const handleMouseDown = (e: MouseEvent) => {
+      if (isDraggingReticle) return;
       e.preventDefault();
       view.focus();
-      const coords = getNormalizedCoords(e);
+      const coords = clientToVideoNorm(e.clientX, e.clientY);
       sendCommand('robot-input-action', {
         type: 'mouse_down',
         button: buttonName(e.button),
@@ -253,8 +447,9 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     };
 
     const handleMouseUp = (e: MouseEvent) => {
+      if (isDraggingReticle) return;
       e.preventDefault();
-      const coords = getNormalizedCoords(e);
+      const coords = clientToVideoNorm(e.clientX, e.clientY);
       sendCommand('robot-input-action', {
         type: 'mouse_up',
         button: buttonName(e.button),
@@ -266,12 +461,38 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
+      const coords = clientToVideoNorm(e.clientX, e.clientY);
       const deltaY = Math.sign(e.deltaY) * Math.max(1, Math.round(Math.abs(e.deltaY) / 40));
       const deltaX = Math.sign(e.deltaX) * Math.max(0, Math.round(Math.abs(e.deltaX) / 40));
-      sendCommand('robot-input-action', { type: 'scroll', deltaX, deltaY });
+      sendCommand('robot-input-action', { type: 'scroll', ...coords, deltaX, deltaY });
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Emergency Abort for Guided Auto-Run
+      if (e.key === 'Escape' && autoCountdownSec !== null) {
+        e.preventDefault();
+        if (autoTimerRef.current) {
+          window.clearInterval(autoTimerRef.current);
+          autoTimerRef.current = null;
+        }
+        setAutoCountdownSec(null);
+        setCopilotMode('step');
+        addToast('Guided Auto-Run aborted (ESC). Switched to Step-by-Step.', 'info');
+        return;
+      }
+
+      // Never hijack typing inside local UI inputs/textareas/selects
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
       e.preventDefault();
       const modifiers: Array<'ctrl' | 'shift' | 'alt' | 'meta'> = [];
@@ -301,7 +522,31 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       view.removeEventListener('wheel', handleWheel);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isConnected, isRecording]);
+  }, [isConnected, isDraggingReticle, autoCountdownSec, clientToVideoNorm, sendCommand, addToast]);
+
+  // Interactive drag-to-nudge AI target reticle
+  useEffect(() => {
+    if (!isDraggingReticle) return;
+    const onMove = (e: MouseEvent) => {
+      const coords = clientToVideoNorm(e.clientX, e.clientY);
+      setPendingProposal((prev) =>
+        prev
+          ? {
+              ...prev,
+              x: Number(coords.x.toFixed(4)),
+              y: Number(coords.y.toFixed(4)),
+            }
+          : prev
+      );
+    };
+    const onUp = () => setIsDraggingReticle(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isDraggingReticle, clientToVideoNorm]);
 
   useEffect(() => {
     if (!isConnected) {
@@ -392,7 +637,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     addToast('Recording remote session video...', 'info');
   };
 
-  const captureGridAnnotatedFrame = (): string | undefined => {
+  const captureGridAnnotatedFrame = useCallback((): string | undefined => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return undefined;
     const canvas = document.createElement('canvas');
@@ -404,11 +649,11 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     if (!ctx) return undefined;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    // Draw subtle 10x10 normalized coordinate grid (0.1 .. 0.9) for high-precision VLM click grounding
+    // Draw subtle 10x10 normalized coordinate grid (0.1 .. 0.9) for precision VLM click grounding
     ctx.strokeStyle = 'rgba(37, 99, 235, 0.35)';
     ctx.lineWidth = 1;
     ctx.font = 'bold 11px monospace';
-    ctx.fillStyle = 'rgba(37, 99, 235, 0.9)';
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.95)';
     for (let i = 1; i <= 9; i++) {
       const frac = i / 10;
       const gx = Math.round(canvas.width * frac);
@@ -426,61 +671,396 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       ctx.fillText(frac.toFixed(1), 3, gy - 3);
     }
     return canvas.toDataURL('image/png');
-  };
+  }, []);
 
-  const handlePlanCopilotStep = async () => {
-    if (!apiClient || !copilotGoal.trim()) return;
-    setIsPlanningStep(true);
-    setPendingProposal(null);
+  const captureZoomedCropFrame = useCallback(
+    (box: { x: number; y: number; width: number; height: number }): string | undefined => {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth || !video.videoHeight) return undefined;
+      const sx = Math.round(box.x * video.videoWidth);
+      const sy = Math.round(box.y * video.videoHeight);
+      const sw = Math.max(32, Math.round(box.width * video.videoWidth));
+      const sh = Math.max(32, Math.round(box.height * video.videoHeight));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = Math.round((sh / sw) * 640);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+      // Fine 10x10 local sub-grid inside the 2.5x zoom crop
+      ctx.strokeStyle = 'rgba(234, 88, 12, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.font = 'bold 11px monospace';
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.95)';
+      for (let i = 1; i <= 9; i++) {
+        const frac = i / 10;
+        const gx = Math.round(canvas.width * frac);
+        const gy = Math.round(canvas.height * frac);
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, canvas.height);
+        ctx.stroke();
+        ctx.fillText(frac.toFixed(1), gx + 2, 12);
+
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(canvas.width, gy);
+        ctx.stroke();
+        ctx.fillText(frac.toFixed(1), 3, gy - 3);
+      }
+      return canvas.toDataURL('image/png');
+    },
+    []
+  );
+
+  const cancelAutoCountdown = useCallback(() => {
+    if (autoTimerRef.current) {
+      window.clearInterval(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    setAutoCountdownSec(null);
+  }, []);
+
+  const handlePlanCopilotStep = useCallback(
+    async (
+      overrideLog?: CopilotStepLog[],
+      overrideDiff?: number,
+      allowAutoChain = false
+    ) => {
+      if (!apiClient || !copilotGoal.trim()) return;
+      cancelAutoCountdown();
+      setIsPlanningStep(true);
+      setPendingProposal(null);
+      try {
+        const screenshotBase64 = captureGridAnnotatedFrame();
+        const history = overrideLog || copilotLog;
+        const vid = videoRef.current;
+        const proposal = await apiClient.proposeComputerUseStep({
+          goal: copilotGoal.trim(),
+          platform: copilotPlatform,
+          screenshotBase64,
+          previousScreenshotBase64: lastFrameBase64,
+          previousSteps: history.map((h) => h.summary),
+          stepHistory: history.map((h) => ({
+            action: h.action,
+            targetLabel: h.targetLabel,
+            x: h.x,
+            y: h.y,
+            text: h.text,
+            key: h.key,
+            modifiers: h.modifiers,
+            screenDiffPct: h.screenDiffPct,
+            decision: h.decision,
+            reasoning: h.reasoning,
+          })),
+          lastScreenDiffPct: overrideDiff ?? lastScreenDiffPct,
+          screenResolution:
+            vid?.videoWidth && vid?.videoHeight
+              ? { width: vid.videoWidth, height: vid.videoHeight }
+              : undefined,
+          sessionId: copilotSessionId,
+          ticketId,
+        });
+        setLastFrameBase64(screenshotBase64);
+        setPendingProposal(proposal);
+
+        // If Guided Auto-Run is active and server marks this step strictly low-risk auto-eligible
+        if (
+          allowAutoChain &&
+          copilotMode === 'guided_auto' &&
+          proposal.autoApproveEligible &&
+          proposal.riskLevel === 'low' &&
+          !proposal.blockedBySafety &&
+          !proposal.stuckWarning &&
+          autoStepsRun < 8
+        ) {
+          setAutoCountdownSec(2);
+        } else if (
+          allowAutoChain &&
+          copilotMode === 'guided_auto' &&
+          (proposal.riskLevel !== 'low' || proposal.blockedBySafety || proposal.stuckWarning)
+        ) {
+          addToast(
+            `Guided Auto-Run paused: ${proposal.riskLevel.toUpperCase()} risk step requires manual approval.`,
+            'info'
+          );
+        }
+      } catch (err) {
+        addToast(`AI Co-Pilot failed: ${(err as Error).message}`, 'error');
+      } finally {
+        setIsPlanningStep(false);
+      }
+    },
+    [
+      apiClient,
+      copilotGoal,
+      copilotPlatform,
+      copilotLog,
+      lastFrameBase64,
+      lastScreenDiffPct,
+      copilotSessionId,
+      ticketId,
+      copilotMode,
+      autoStepsRun,
+      cancelAutoCountdown,
+      captureGridAnnotatedFrame,
+      addToast,
+    ]
+  );
+
+  const handleZoomRefine = async () => {
+    if (!apiClient || !pendingProposal) return;
+    if (typeof pendingProposal.x !== 'number' || typeof pendingProposal.y !== 'number') return;
+    setIsRefiningTarget(true);
     try {
-      const screenshotBase64 = captureGridAnnotatedFrame();
-      const proposal = await apiClient.proposeComputerUseStep({
+      const box = pendingProposal.zoomBox || computeCropBox(pendingProposal.x, pendingProposal.y, 2.5);
+      const croppedScreenshotBase64 = captureZoomedCropFrame(box);
+      const refined = await apiClient.refineComputerUseTarget({
         goal: copilotGoal.trim(),
-        platform: 'win32',
-        screenshotBase64,
-        previousSteps: copilotSteps,
+        targetLabel: pendingProposal.targetLabel || pendingProposal.reasoning,
+        cropBox: box,
+        croppedScreenshotBase64,
+        initialX: pendingProposal.x,
+        initialY: pendingProposal.y,
       });
-      setPendingProposal(proposal);
+      setPendingProposal((prev) =>
+        prev
+          ? {
+              ...prev,
+              x: refined.x,
+              y: refined.y,
+              confidence: refined.confidence,
+              needsZoomRefine: false,
+              reasoning: `${prev.reasoning} [2.5x Zoom Refined: ${refined.reasoning}]`,
+            }
+          : prev
+      );
+      addToast(
+        refined.refinedByVision
+          ? `Refined target to (${refined.x.toFixed(3)}, ${refined.y.toFixed(3)})`
+          : refined.reasoning,
+        'info'
+      );
     } catch (err) {
-      addToast(`AI Co-Pilot failed: ${(err as Error).message}`, 'error');
+      addToast(`Zoom refinement failed: ${(err as Error).message}`, 'error');
     } finally {
-      setIsPlanningStep(false);
+      setIsRefiningTarget(false);
     }
   };
 
-  const handleApproveProposal = () => {
+  const handleApproveProposal = useCallback(
+    async (decision: 'approved' | 'auto_approved' = 'approved') => {
+      if (!pendingProposal) return;
+      cancelAutoCountdown();
+      const p = pendingProposal;
+      const beforeLuma = captureLuminanceFingerprint(videoRef.current);
+
+      let summary = '';
+      if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
+        sendCommand('robot-input-action', { type: 'click', button: 'left', x: p.x, y: p.y });
+        summary = `CLICK (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
+      } else if (p.action === 'double_click' && typeof p.x === 'number' && typeof p.y === 'number') {
+        sendCommand('robot-input-action', { type: 'double_click', x: p.x, y: p.y });
+        summary = `DOUBLE_CLICK (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
+      } else if (p.action === 'right_click' && typeof p.x === 'number' && typeof p.y === 'number') {
+        sendCommand('robot-input-action', { type: 'right_click', x: p.x, y: p.y });
+        summary = `RIGHT_CLICK (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
+      } else if (
+        p.action === 'drag' &&
+        typeof p.fromX === 'number' &&
+        typeof p.fromY === 'number' &&
+        typeof p.x === 'number' &&
+        typeof p.y === 'number'
+      ) {
+        sendCommand('robot-input-action', {
+          type: 'drag',
+          fromX: p.fromX,
+          fromY: p.fromY,
+          x: p.x,
+          y: p.y,
+          steps: 14,
+        });
+        summary = `DRAG (${p.fromX.toFixed(2)},${p.fromY.toFixed(2)}) -> (${p.x.toFixed(2)},${p.y.toFixed(2)})`;
+      } else if (p.action === 'type' && p.text) {
+        sendCommand('robot-input-action', {
+          type: 'type',
+          text: p.text,
+          x: p.x,
+          y: p.y,
+          pressEnter: Boolean(p.pressEnter),
+        });
+        summary = `TYPE "${p.text.slice(0, 32)}"${p.pressEnter ? ' + Enter' : ''}`;
+      } else if (p.action === 'hotkey' && (p.key || (p.modifiers && p.modifiers.length > 0))) {
+        sendCommand('robot-input-action', {
+          type: 'hotkey',
+          modifiers: p.modifiers,
+          key: p.key,
+        });
+        summary = `HOTKEY ${[...(p.modifiers || []), p.key || ''].filter(Boolean).join('+')}`;
+      } else if (p.action === 'key' && p.key) {
+        sendCommand('robot-input-action', {
+          type: 'key',
+          key: p.key,
+          modifiers: p.modifiers,
+        });
+        summary = `KEY ${[...(p.modifiers || []), p.key].join('+')}`;
+      } else if (p.action === 'scroll') {
+        sendCommand('robot-input-action', {
+          type: 'scroll',
+          x: p.x,
+          y: p.y,
+          deltaX: p.scrollDeltaX || 0,
+          deltaY: p.scrollDeltaY || 3,
+        });
+        summary = `SCROLL (dy=${p.scrollDeltaY || 3})`;
+      } else if (p.action === 'wait') {
+        sendCommand('robot-input-action', {
+          type: 'wait',
+          durationMs: p.waitMs || 1000,
+        });
+        summary = `WAIT ${p.waitMs || 1000}ms`;
+      } else if (p.action === 'run_playbook' && p.playbookId) {
+        if (apiClient && selectedDeviceId) {
+          setIsRunningPlaybook(true);
+          try {
+            const res = await apiClient.runPlaybook(selectedDeviceId, p.playbookId);
+            summary = `PLAYBOOK ${p.playbookId} queued on device (${res.queued.length} cmds)`;
+            addToast(`Queued ${res.playbook} on selected endpoint`, 'success');
+          } catch (err) {
+            summary = `PLAYBOOK ${p.playbookId} failed: ${(err as Error).message}`;
+            addToast(`Failed to queue playbook: ${(err as Error).message}`, 'error');
+          } finally {
+            setIsRunningPlaybook(false);
+          }
+        } else {
+          summary = `PLAYBOOK ${p.playbookId} recommended (no enrolled device selected)`;
+          addToast(`Select an enrolled device to run ${p.playbookId}`, 'info');
+        }
+      } else if (p.action === 'done') {
+        summary = `DONE - ${p.reasoning}`;
+        addToast('AI Co-Pilot reports goal complete', 'success');
+      } else {
+        summary = `ESCALATE - ${p.reasoning}`;
+        addToast('AI Co-Pilot recommends manual technician control', 'info');
+      }
+
+      setPendingProposal(null);
+      if (decision === 'auto_approved') {
+        setAutoStepsRun((n) => n + 1);
+      }
+
+      // Wait briefly for remote UI to update, then compute visual screen delta %
+      const isTerminal = p.action === 'done' || p.action === 'escalate' || p.action === 'run_playbook';
+      let screenDiffPct: number | undefined = undefined;
+      if (!isTerminal) {
+        setIsVerifyingAction(true);
+        await new Promise((r) => setTimeout(r, p.action === 'wait' ? Math.min(2500, p.waitMs || 1000) : 1100));
+        const afterLuma = captureLuminanceFingerprint(videoRef.current);
+        screenDiffPct = computeFrameDiffPct(beforeLuma, afterLuma);
+        setIsVerifyingAction(false);
+      }
+
+      setLastScreenDiffPct(screenDiffPct);
+      const entry: CopilotStepLog = {
+        action: p.action,
+        targetLabel: p.targetLabel,
+        x: p.x,
+        y: p.y,
+        text: p.text,
+        key: p.key,
+        modifiers: p.modifiers,
+        screenDiffPct,
+        decision,
+        reasoning: p.reasoning,
+        summary: `${summary}${typeof screenDiffPct === 'number' ? ` [Delta ${screenDiffPct}%]` : ''}`,
+      };
+      const nextLog = [...copilotLog, entry];
+      setCopilotLog(nextLog);
+
+      if (apiClient && p.stepId) {
+        apiClient
+          .recordComputerUseDecision({
+            stepId: p.stepId,
+            decision,
+            screenDiffPct,
+            x: p.x,
+            y: p.y,
+          })
+          .catch(() => {});
+      }
+
+      if (!isTerminal) {
+        addToast(
+          typeof screenDiffPct === 'number'
+            ? screenDiffPct >= 1.2
+              ? `Executed ${p.action} — Verified UI change (${screenDiffPct}%)`
+              : `Executed ${p.action} — Low visual change (${screenDiffPct}%), verify target`
+            : `Executed ${p.action} on remote machine`,
+          typeof screenDiffPct === 'number' && screenDiffPct < 1.2 ? 'info' : 'success'
+        );
+      }
+
+      // If in Guided Auto-Run mode and not terminal, automatically plan the next step
+      if (copilotMode === 'guided_auto' && !isTerminal && autoStepsRun < 7) {
+        void handlePlanCopilotStep(nextLog, screenDiffPct, true);
+      }
+    },
+    [
+      pendingProposal,
+      cancelAutoCountdown,
+      sendCommand,
+      apiClient,
+      selectedDeviceId,
+      copilotLog,
+      copilotMode,
+      autoStepsRun,
+      handlePlanCopilotStep,
+      addToast,
+    ]
+  );
+
+  // Countdown tick for Guided Auto-Run low-risk steps
+  useEffect(() => {
+    if (autoCountdownSec === null) return;
+    if (autoCountdownSec <= 0) {
+      setAutoCountdownSec(null);
+      void handleApproveProposal('auto_approved');
+      return;
+    }
+    autoTimerRef.current = window.setInterval(() => {
+      setAutoCountdownSec((s) => (s === null ? null : s - 1));
+    }, 900);
+    return () => {
+      if (autoTimerRef.current) {
+        window.clearInterval(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+    };
+  }, [autoCountdownSec, handleApproveProposal]);
+
+  const handleRejectProposal = () => {
+    cancelAutoCountdown();
     if (!pendingProposal) return;
     const p = pendingProposal;
-    if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
-      sendCommand('robot-input-action', { type: 'move', x: p.x, y: p.y });
-      sendCommand('robot-input-action', { type: 'mouse_down', button: 'left', x: p.x, y: p.y });
-      sendCommand('robot-input-action', { type: 'mouse_up', button: 'left', x: p.x, y: p.y });
-      setCopilotSteps((prev) => [...prev, `CLICK (${p.x?.toFixed(2)}, ${p.y?.toFixed(2)}) - ${p.reasoning}`]);
-      addToast('Executed approved click on remote machine', 'success');
-    } else if (p.action === 'type' && p.text) {
-      for (const ch of p.text) {
-        sendCommand('robot-input-action', { type: 'key', key: ch });
-      }
-      setCopilotSteps((prev) => [...prev, `TYPE "${p.text}" - ${p.reasoning}`]);
-      addToast('Executed approved text input on remote machine', 'success');
-    } else if (p.action === 'key' && p.key) {
-      sendCommand('robot-input-action', { type: 'key', key: p.key });
-      setCopilotSteps((prev) => [...prev, `KEY ${p.key} - ${p.reasoning}`]);
-      addToast(`Pressed ${p.key} on remote machine`, 'success');
-    } else if (p.action === 'scroll') {
-      sendCommand('robot-input-action', { type: 'scroll', deltaX: 0, deltaY: p.scrollDeltaY || 3 });
-      setCopilotSteps((prev) => [...prev, `SCROLL (${p.scrollDeltaY || 3}) - ${p.reasoning}`]);
-      addToast('Executed approved scroll on remote machine', 'success');
-    } else if (p.action === 'run_playbook') {
-      setCopilotSteps((prev) => [...prev, `PLAYBOOK ${p.playbookId} - ${p.reasoning}`]);
-      addToast(`Recommended OS playbook: ${p.playbookId} (run from Fleet Devices)`, 'info');
-    } else if (p.action === 'done') {
-      setCopilotSteps((prev) => [...prev, `DONE - ${p.reasoning}`]);
-      addToast('AI Co-Pilot reports goal complete', 'success');
-    } else {
-      setCopilotSteps((prev) => [...prev, `ESCALATE - ${p.reasoning}`]);
-      addToast('AI Co-Pilot recommends manual technician control', 'info');
+    if (apiClient && p.stepId) {
+      apiClient
+        .recordComputerUseDecision({ stepId: p.stepId, decision: 'rejected' })
+        .catch(() => {});
     }
+    setCopilotLog((prev) => [
+      ...prev,
+      {
+        action: p.action,
+        targetLabel: p.targetLabel,
+        x: p.x,
+        y: p.y,
+        decision: 'rejected',
+        reasoning: p.reasoning,
+        summary: `REJECTED ${p.action.toUpperCase()} (${p.targetLabel || 'step'})`,
+      },
+    ]);
     setPendingProposal(null);
   };
 
@@ -501,6 +1081,29 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   };
 
   if (isConnected) {
+    const showSpatialReticle =
+      pendingProposal &&
+      ['click', 'double_click', 'right_click', 'type', 'scroll'].includes(pendingProposal.action) &&
+      typeof pendingProposal.x === 'number' &&
+      typeof pendingProposal.y === 'number';
+
+    const showDragVector =
+      pendingProposal &&
+      pendingProposal.action === 'drag' &&
+      typeof pendingProposal.fromX === 'number' &&
+      typeof pendingProposal.fromY === 'number' &&
+      typeof pendingProposal.x === 'number' &&
+      typeof pendingProposal.y === 'number';
+
+    const overlayStyle: React.CSSProperties = videoRect
+      ? {
+          left: `${videoRect.left}px`,
+          top: `${videoRect.top}px`,
+          width: `${videoRect.width}px`,
+          height: `${videoRect.height}px`,
+        }
+      : { inset: 0 };
+
     return (
       <div className="flex flex-col h-full space-y-3">
         <header className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E6E5E0] dark:border-[#26262B]">
@@ -515,6 +1118,11 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             {rttMs !== null && (
               <span className="px-2 py-0.5 rounded bg-[#111113] text-emerald-400 font-mono text-[11px] tabular-nums">
                 {rttMs} ms
+              </span>
+            )}
+            {isVerifyingAction && (
+              <span className="px-2 py-0.5 rounded bg-blue-600/15 text-blue-600 dark:text-blue-400 font-mono text-[10px]">
+                VERIFYING UI CHANGE...
               </span>
             )}
           </div>
@@ -585,11 +1193,12 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
                 }`}
               >
-                {isCopilotOpen ? 'Hide AI Co-Pilot' : 'AI Co-Pilot'}
+                {isCopilotOpen ? 'Hide AI Co-Pilot' : 'AI Computer Use'}
               </button>
             )}
             <button
               onClick={() => {
+                cancelAutoCountdown();
                 apiClient?.sendRealtime('remote:end', { toUserId: remotePeerUserId });
                 if (peerRef.current) peerRef.current.destroy();
                 setIsConnected(false);
@@ -624,26 +1233,109 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             className="flex-1 bg-[#09090B] rounded-lg border border-[#26262B] overflow-hidden relative focus:outline-none"
           >
             <video ref={videoRef} autoPlay className="w-full h-full object-contain" />
-            {pendingProposal?.action === 'click' &&
-              typeof pendingProposal.x === 'number' &&
-              typeof pendingProposal.y === 'number' && (
+
+            {/* Pixel-aligned Video Content Overlay Layer */}
+            <div className="pointer-events-none absolute z-20" style={overlayStyle}>
+              {/* Optional 2.5x zoom focus box */}
+              {pendingProposal?.zoomBox && (
                 <div
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                  className="absolute border border-dashed border-amber-400/80 bg-amber-400/5"
                   style={{
-                    left: `${pendingProposal.x * 100}%`,
-                    top: `${pendingProposal.y * 100}%`,
+                    left: `${pendingProposal.zoomBox.x * 100}%`,
+                    top: `${pendingProposal.zoomBox.y * 100}%`,
+                    width: `${pendingProposal.zoomBox.width * 100}%`,
+                    height: `${pendingProposal.zoomBox.height * 100}%`,
+                  }}
+                />
+              )}
+
+              {/* Draggable AI Target Reticle */}
+              {showSpatialReticle && pendingProposal && (
+                <div
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setIsDraggingReticle(true);
+                  }}
+                  title="Drag reticle to fine-tune click target before executing"
+                  className="pointer-events-auto cursor-move absolute -translate-x-1/2 -translate-y-1/2"
+                  style={{
+                    left: `${(pendingProposal.x || 0) * 100}%`,
+                    top: `${(pendingProposal.y || 0) * 100}%`,
                   }}
                 >
-                  <div className="w-9 h-9 rounded-full border-2 border-[#2563EB] bg-[#2563EB]/20 flex items-center justify-center">
-                    <div className="w-2 h-2 rounded-full bg-[#2563EB]" />
+                  <div
+                    className={`w-10 h-10 rounded-full border-2 flex items-center justify-center ${
+                      pendingProposal.riskLevel === 'high'
+                        ? 'border-red-500 bg-red-500/20'
+                        : pendingProposal.action === 'right_click'
+                        ? 'border-amber-400 bg-amber-400/20'
+                        : 'border-[#2563EB] bg-[#2563EB]/20'
+                    }`}
+                  >
+                    {pendingProposal.action === 'double_click' && (
+                      <div className="w-6 h-6 rounded-full border border-[#2563EB] flex items-center justify-center">
+                        <div className="w-2 h-2 rounded-full bg-[#2563EB]" />
+                      </div>
+                    )}
+                    {pendingProposal.action !== 'double_click' && (
+                      <div
+                        className={`w-2 h-2 rounded-full ${
+                          pendingProposal.riskLevel === 'high' ? 'bg-red-500' : 'bg-[#2563EB]'
+                        }`}
+                      />
+                    )}
                   </div>
-                  <div className="mt-1 px-1.5 py-0.5 rounded bg-[#111113]/90 text-white font-mono text-[10px] whitespace-nowrap">
-                    AI TARGET ({pendingProposal.x.toFixed(2)}, {pendingProposal.y.toFixed(2)})
+                  <div className="mt-1 px-1.5 py-0.5 rounded bg-[#111113]/95 border border-white/15 text-white font-mono text-[10px] whitespace-nowrap">
+                    {pendingProposal.action.toUpperCase()} ({(pendingProposal.x || 0).toFixed(3)},{' '}
+                    {(pendingProposal.y || 0).toFixed(3)}) · {Math.round(pendingProposal.confidence * 100)}%
                   </div>
                 </div>
               )}
+
+              {/* Drag Vector Arrow Overlay */}
+              {showDragVector && pendingProposal && (
+                <svg className="w-full h-full overflow-visible">
+                  <defs>
+                    <marker
+                      id="cu-arrow"
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563EB" />
+                    </marker>
+                  </defs>
+                  <line
+                    x1={`${(pendingProposal.fromX || 0) * 100}%`}
+                    y1={`${(pendingProposal.fromY || 0) * 100}%`}
+                    x2={`${(pendingProposal.x || 0) * 100}%`}
+                    y2={`${(pendingProposal.y || 0) * 100}%`}
+                    stroke="#2563EB"
+                    strokeWidth="2.5"
+                    strokeDasharray="6 4"
+                    markerEnd="url(#cu-arrow)"
+                  />
+                </svg>
+              )}
+
+              {/* Hotkey / Key HUD Preview */}
+              {pendingProposal && (pendingProposal.action === 'hotkey' || pendingProposal.action === 'key') && (
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-md bg-[#111113]/95 border border-[#2563EB] text-white font-mono text-xs">
+                  {pendingProposal.action.toUpperCase()}:{' '}
+                  {[...(pendingProposal.modifiers || []), pendingProposal.key || '']
+                    .filter(Boolean)
+                    .map((k) => k.toUpperCase())
+                    .join(' + ')}
+                </div>
+              )}
+            </div>
+
             {isRecording && (
-              <div className="absolute top-3 right-3 flex items-center gap-2 px-2.5 py-1 bg-[#111113]/90 rounded border border-[#26262B]">
+              <div className="absolute top-3 right-3 flex items-center gap-2 px-2.5 py-1 bg-[#111113]/90 rounded border border-[#26262B] z-30">
                 <span className="w-1.5 h-1.5 bg-red-500 rounded-full" />
                 <span className="text-[10px] font-mono text-white uppercase">
                   REC ({recordedActions.length})
@@ -653,65 +1345,250 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           </div>
 
           {isCopilotOpen && (
-            <Card className="w-80 shrink-0 p-4 flex flex-col gap-3 overflow-y-auto">
-              <div>
-                <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                  Computer-Use Co-Pilot
+            <Card className="w-96 shrink-0 p-4 flex flex-col gap-3 overflow-y-auto">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Computer-Use 2.0 Co-Pilot
+                  </div>
+                  <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+                    Grid-grounded vision, 2.5x zoom refine, visual diff verification, and risk guardrails.
+                  </p>
                 </div>
-                <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                  Captures a 10x10 grid-grounded frame and proposes one human-approved action at a time.
-                </p>
+                <select
+                  value={copilotPlatform}
+                  onChange={(e) => setCopilotPlatform(e.target.value as any)}
+                  className="px-1.5 py-1 text-[10px] font-mono rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none"
+                  title="Remote OS"
+                >
+                  <option value="win32">Windows</option>
+                  <option value="darwin">macOS</option>
+                  <option value="linux">Linux</option>
+                </select>
               </div>
 
+              {/* Execution Safety Mode Toggle */}
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelAutoCountdown();
+                    setCopilotMode('step');
+                  }}
+                  className={`py-1 px-2 rounded text-[11px] font-medium transition-colors ${
+                    copilotMode === 'step'
+                      ? 'bg-white dark:bg-[#111113] text-[#111113] dark:text-white shadow-sm'
+                      : 'text-[#71717A]'
+                  }`}
+                >
+                  Step-by-Step
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoStepsRun(0);
+                    setCopilotMode('guided_auto');
+                  }}
+                  className={`py-1 px-2 rounded text-[11px] font-medium transition-colors ${
+                    copilotMode === 'guided_auto'
+                      ? 'bg-white dark:bg-[#111113] text-[#111113] dark:text-white shadow-sm'
+                      : 'text-[#71717A]'
+                  }`}
+                >
+                  Guided Auto-Run
+                </button>
+              </div>
+              {copilotMode === 'guided_auto' && (
+                <div className="text-[10px] text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded px-2.5 py-1.5">
+                  Auto-executes LOW-risk navigation only (2s countdown, press ESC to abort). Always pauses on MEDIUM/HIGH risk.
+                </div>
+              )}
+
+              {/* Goal Input + Quick IT Presets */}
               <div className="space-y-2">
                 <textarea
                   rows={2}
                   value={copilotGoal}
                   onChange={(e) => setCopilotGoal(e.target.value)}
-                  placeholder="e.g. Click Disconnect on WireGuard VPN or disable Outlook Work Offline"
+                  placeholder="Describe the fix goal (e.g. Disable Outlook Work Offline or Reconnect WireGuard VPN)..."
                   className="w-full px-2.5 py-2 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] outline-none resize-none"
                 />
-                <button
-                  type="button"
-                  disabled={!copilotGoal.trim() || isPlanningStep}
-                  onClick={() => void handlePlanCopilotStep()}
-                  className="w-full py-1.5 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
-                >
-                  {isPlanningStep ? 'Analyzing frame...' : 'Capture & Plan Next Step'}
-                </button>
+                <div className="flex flex-wrap gap-1">
+                  {QUICK_IT_GOALS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCopilotGoal(preset)}
+                      className="px-2 py-0.5 text-[10px] rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#52525B] dark:text-[#A1A1AA] hover:border-[#111113] dark:hover:border-white truncate max-w-full"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={!copilotGoal.trim() || isPlanningStep || isVerifyingAction}
+                    onClick={() => {
+                      setAutoStepsRun(0);
+                      void handlePlanCopilotStep(undefined, undefined, copilotMode === 'guided_auto');
+                    }}
+                    className="flex-1 py-1.5 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                  >
+                    {isPlanningStep
+                      ? 'Analyzing frame...'
+                      : isVerifyingAction
+                      ? 'Verifying UI diff...'
+                      : copilotMode === 'guided_auto'
+                      ? 'Start Guided Auto-Run'
+                      : 'Capture & Plan Next Step'}
+                  </button>
+                  {copilotLog.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelAutoCountdown();
+                        setCopilotLog([]);
+                        setPendingProposal(null);
+                        setLastScreenDiffPct(undefined);
+                        setAutoStepsRun(0);
+                      }}
+                      className="px-2.5 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+                      title="Reset trajectory"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
 
+              {/* Active Proposal Inspector */}
               {pendingProposal && (
                 <div className="p-3 rounded-md border border-[#2563EB]/40 bg-[#FAF9F7] dark:bg-[#18181B] space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-mono">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span className="uppercase text-[#2563EB] font-semibold">
                       {pendingProposal.action}
                     </span>
-                    {typeof pendingProposal.x === 'number' && typeof pendingProposal.y === 'number' && (
-                      <span className="text-[#71717A]">
-                        ({pendingProposal.x.toFixed(2)}, {pendingProposal.y.toFixed(2)})
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] uppercase ${
+                          RISK_BADGE[pendingProposal.riskLevel]
+                        }`}
+                      >
+                        {pendingProposal.riskLevel} risk
                       </span>
-                    )}
+                      <span className="text-[#71717A]">
+                        {Math.round(pendingProposal.confidence * 100)}%
+                      </span>
+                    </div>
                   </div>
-                  <p className="text-xs text-[#111113] dark:text-[#F4F4F5] leading-relaxed">
+
+                  {pendingProposal.targetLabel && (
+                    <div className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                      Target: {pendingProposal.targetLabel}
+                    </div>
+                  )}
+
+                  {pendingProposal.stuckWarning && (
+                    <div className="p-2 rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-300">
+                      Loop Guard: {pendingProposal.stuckWarning}
+                    </div>
+                  )}
+
+                  <p className="text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">
                     {pendingProposal.reasoning}
                   </p>
+
+                  {pendingProposal.expectedOutcome && (
+                    <div className="text-[11px] text-[#71717A]">
+                      Expected: {pendingProposal.expectedOutcome}
+                    </div>
+                  )}
+
+                  <div className="text-[10px] font-mono text-[#71717A]">
+                    Safety: {pendingProposal.safetyReason}
+                  </div>
+
                   {pendingProposal.text && (
-                    <code className="block px-2 py-1 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[11px]">
+                    <code className="block px-2 py-1 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[11px] break-all">
                       {pendingProposal.text}
+                      {pendingProposal.pressEnter ? ' [ENTER]' : ''}
                     </code>
                   )}
+
+                  {(pendingProposal.action === 'hotkey' || pendingProposal.action === 'key') && (
+                    <code className="block px-2 py-1 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[11px]">
+                      {[...(pendingProposal.modifiers || []), pendingProposal.key || '']
+                        .filter(Boolean)
+                        .join(' + ')}
+                    </code>
+                  )}
+
+                  {pendingProposal.action === 'run_playbook' && orgDevices.length > 0 && (
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-mono uppercase text-[#71717A]">
+                        Target Endpoint for {pendingProposal.playbookId}
+                      </label>
+                      <select
+                        value={selectedDeviceId}
+                        onChange={(e) => setSelectedDeviceId(e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] outline-none"
+                      >
+                        {orgDevices.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.hostname} ({d.osPlatform}) {d.online ? '- Online' : '- Offline'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {autoCountdownSec !== null && (
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-blue-600 text-white text-xs font-mono">
+                      <span>Auto-running in {autoCountdownSec}s...</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cancelAutoCountdown();
+                          setCopilotMode('step');
+                        }}
+                        className="underline font-semibold"
+                      >
+                        STOP (ESC)
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Stage-2 2.5x Zoom Precision Refine button */}
+                  {showSpatialReticle && (
+                    <button
+                      type="button"
+                      disabled={isRefiningTarget}
+                      onClick={() => void handleZoomRefine()}
+                      className="w-full py-1.5 rounded border border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20 text-amber-900 dark:text-amber-300 text-[11px] font-medium hover:bg-amber-100/60 dark:hover:bg-amber-950/40 disabled:opacity-40"
+                    >
+                      {isRefiningTarget
+                        ? 'Refining with 2.5x zoom crop...'
+                        : '2.5x Zoom & Refine Precision Target (or drag reticle)'}
+                    </button>
+                  )}
+
                   <div className="flex gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={handleApproveProposal}
-                      className="flex-1 py-1.5 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90"
+                      disabled={isRunningPlaybook || pendingProposal.blockedBySafety}
+                      onClick={() => void handleApproveProposal('approved')}
+                      className="flex-1 py-1.5 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
                     >
-                      Approve &amp; Execute
+                      {isRunningPlaybook
+                        ? 'Queueing...'
+                        : pendingProposal.action === 'run_playbook'
+                        ? 'Run OS Playbook'
+                        : 'Approve & Execute'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPendingProposal(null)}
+                      onClick={handleRejectProposal}
                       className="px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#52525B] dark:text-[#A1A1AA]"
                     >
                       Reject
@@ -720,18 +1597,29 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 </div>
               )}
 
-              {copilotSteps.length > 0 && (
+              {/* Verified Execution Trajectory Log */}
+              {copilotLog.length > 0 && (
                 <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1.5">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Step Log ({copilotSteps.length})
+                  <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    <span>Trajectory ({copilotLog.length})</span>
+                    {typeof lastScreenDiffPct === 'number' && (
+                      <span>Last UI Delta: {lastScreenDiffPct}%</span>
+                    )}
                   </div>
-                  <div className="space-y-1 max-h-40 overflow-y-auto">
-                    {copilotSteps.map((s, i) => (
+                  <div className="space-y-1 max-h-44 overflow-y-auto">
+                    {copilotLog.map((s, i) => (
                       <div
                         key={i}
-                        className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B]"
+                        className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] px-2 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B]"
                       >
-                        {i + 1}. {s}
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate">
+                            {i + 1}. {s.summary}
+                          </span>
+                          <span className="text-[9px] uppercase text-[#71717A] shrink-0">
+                            {s.decision}
+                          </span>
+                        </div>
                       </div>
                     ))}
                   </div>

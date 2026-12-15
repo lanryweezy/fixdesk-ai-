@@ -143,6 +143,7 @@ export async function invokeExternalLlm(
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
     jsonMode?: boolean;
     imageBase64?: string;
+    imagesBase64?: string[];
     videoBase64?: string;
     timeoutMs?: number;
   }
@@ -150,6 +151,22 @@ export async function invokeExternalLlm(
   if (!isExternalProviderReady(config)) {
     throw new Error(`Provider "${config.provider}" is not configured.`);
   }
+
+  const allImages: string[] = [];
+  if (options.imageBase64) allImages.push(options.imageBase64);
+  if (Array.isArray(options.imagesBase64)) {
+    for (const img of options.imagesBase64) {
+      if (img && typeof img === 'string') allImages.push(img);
+    }
+  }
+
+  const parseImageData = (raw: string): { mimeType: string; data: string; dataUrl: string } => {
+    const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.*)$/s);
+    if (match) {
+      return { mimeType: match[1], data: match[2], dataUrl: raw };
+    }
+    return { mimeType: 'image/png', data: raw, dataUrl: `data:image/png;base64,${raw}` };
+  };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs || 25_000);
@@ -168,11 +185,9 @@ export async function invokeExternalLlm(
         parts: [{ text: h.content }],
       }));
       const parts: any[] = [{ text: options.userPrompt }];
-      if (options.imageBase64) {
-        const data = options.imageBase64.includes(',')
-          ? options.imageBase64.split(',')[1]
-          : options.imageBase64;
-        parts.push({ inlineData: { mimeType: 'image/png', data } });
+      for (const img of allImages) {
+        const parsed = parseImageData(img);
+        parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
       }
       if (options.videoBase64 && options.videoBase64.length <= 20_000_000) {
         parts.push({ inlineData: { mimeType: 'video/webm', data: options.videoBase64 } });
@@ -190,13 +205,11 @@ export async function invokeExternalLlm(
         content: h.content,
       }));
       const contentBlocks: any[] = [];
-      if (options.imageBase64) {
-        const data = options.imageBase64.includes(',')
-          ? options.imageBase64.split(',')[1]
-          : options.imageBase64;
+      for (const img of allImages) {
+        const parsed = parseImageData(img);
         contentBlocks.push({
           type: 'image',
-          source: { type: 'base64', media_type: 'image/png', data },
+          source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data },
         });
       }
       contentBlocks.push({ type: 'text', text: options.userPrompt });
@@ -212,7 +225,7 @@ export async function invokeExternalLlm(
         },
         body: JSON.stringify({
           model: config.model || DEFAULT_MODELS.anthropic,
-          max_tokens: 1024,
+          max_tokens: 1536,
           ...(options.systemPrompt ? { system: options.systemPrompt } : {}),
           messages,
         }),
@@ -239,16 +252,18 @@ export async function invokeExternalLlm(
       messages.push({ role: h.role, content: h.content });
     }
 
-    if (options.imageBase64) {
-      const dataUrl = options.imageBase64.startsWith('data:')
-        ? options.imageBase64
-        : `data:image/png;base64,${options.imageBase64}`;
+    if (allImages.length > 0) {
+      const contentParts: any[] = [{ type: 'text', text: options.userPrompt }];
+      for (const img of allImages) {
+        const parsed = parseImageData(img);
+        contentParts.push({
+          type: 'image_url',
+          image_url: { url: parsed.dataUrl, detail: 'high' },
+        });
+      }
       messages.push({
         role: 'user',
-        content: [
-          { type: 'text', text: options.userPrompt },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
+        content: contentParts,
       });
     } else {
       messages.push({ role: 'user', content: options.userPrompt });
