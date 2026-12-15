@@ -165,6 +165,42 @@ export const EnterpriseIntegrations: React.FC<EnterpriseIntegrationsProps> = ({
         </div>
 
         <div className="p-5 space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-mono text-[#71717A]">QUICK PRESETS:</span>
+            <button
+              type="button"
+              onClick={() => {
+                setIssuerUrl('https://login.microsoftonline.com/common/v2.0');
+                setSsoEnabled(true);
+                addToast('Filled Microsoft Entra ID OIDC issuer preset (replace "common" with your Tenant ID for single-tenant)', 'info');
+              }}
+              className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white"
+            >
+              Microsoft Entra ID (M365)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIssuerUrl('https://accounts.google.com');
+                setSsoEnabled(true);
+                addToast('Filled Google Workspace OIDC issuer preset', 'info');
+              }}
+              className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white"
+            >
+              Google Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIssuerUrl('https://your-domain.okta.com/oauth2/default');
+                setSsoEnabled(true);
+                addToast('Filled Okta OIDC issuer preset', 'info');
+              }}
+              className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white"
+            >
+              Okta
+            </button>
+          </div>
           <form onSubmit={handleSaveSso} className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>

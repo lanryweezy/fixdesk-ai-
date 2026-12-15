@@ -1,25 +1,76 @@
 services:
   fixdesk-server:
     build: .
+    expose:
+      - "4000"
     ports:
-      - "4000:4000"
+      - "${FIXDESK_BIND_PORT:-4000}:4000"
     environment:
       PORT: "4000"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-https://support.example.com}"
       FIXDESK_DB_PATH: "/app/data/fixdesk.sqlite"
+      FIXDESK_BACKUP_DIR: "/app/data/backups"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
       FIXDESK_JWT_SECRET: "${FIXDESK_JWT_SECRET:-change-me-in-production}"
       FIXDESK_ENCRYPTION_KEY: "${FIXDESK_ENCRYPTION_KEY:-change-me-in-production}"
+      FIXDESK_LICENSE_SIGNING_SECRET: "${FIXDESK_LICENSE_SIGNING_SECRET:-change-me-in-production}"
+      # AI Providers (built-in works with zero keys; set any external provider if desired)
+      AI_PROVIDER: "${AI_PROVIDER:-builtin}"
+      AI_MODEL: "${AI_MODEL:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-2.5-flash}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-}"
+      # WebRTC STUN / TURN (supports Cloudflare Calls free 1TB TURN or self-hosted coturn)
       STUN_URL: "${STUN_URL:-stun:stun.l.google.com:19302}"
+      CLOUDFLARE_TURN_TOKEN_ID: "${CLOUDFLARE_TURN_TOKEN_ID:-}"
+      CLOUDFLARE_TURN_API_TOKEN: "${CLOUDFLARE_TURN_API_TOKEN:-}"
       TURN_URL: "${TURN_URL:-}"
       TURN_USERNAME: "${TURN_USERNAME:-}"
       TURN_CREDENTIAL: "${TURN_CREDENTIAL:-}"
+      # Slack & Microsoft Teams Bot Verification
+      SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
+      TEAMS_APP_ID: "${TEAMS_APP_ID:-}"
+      # Automated Billing Webhooks (Paystack / Stripe / LemonSqueezy)
+      PAYSTACK_SECRET_KEY: "${PAYSTACK_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      LEMONSQUEEZY_WEBHOOK_SECRET: "${LEMONSQUEEZY_WEBHOOK_SECRET:-}"
+      # Transactional Email (Resend free 3,000 emails/mo)
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      EMAIL_FROM: "${EMAIL_FROM:-FixDesk AI <noreply@fixdesk.ai>}"
     volumes:
       - fixdesk_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
-  # Optional Coturn TURN relay for strict corporate NAT/firewall traversal:
-  # Run with: docker compose --profile turn up -d
+  # Automatic HTTPS Reverse Proxy (Let's Encrypt TLS + WebSocket upgrade)
+  # Run with: docker compose --profile https up -d
+  caddy:
+    image: caddy:2.8-alpine
+    profiles: ["https"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      FIXDESK_DOMAIN: "${FIXDESK_DOMAIN:-support.example.com}"
+      CADDY_EMAIL: "${CADDY_EMAIL:-admin@example.com}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      fixdesk-server:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Optional Self-Hosted Coturn TURN Relay (if not using Cloudflare Calls free 1TB TURN)
+  # Run with: docker compose --profile https --profile turn up -d
   coturn:
     image: coturn/coturn:4.6-alpine
     profiles: ["turn"]
@@ -29,9 +80,33 @@ services:
       - "--log-file=stdout"
       - "--lt-cred-mech"
       - "--fingerprint"
-      - "--realm=${TURN_REALM:-fixdesk.local}"
+      - "--no-multicast-peers"
+      - "--min-port=49160"
+      - "--max-port=49200"
+      - "--realm=${TURN_REALM:-support.example.com}"
       - "--user=${TURN_USERNAME:-fixdesk}:${TURN_CREDENTIAL:-change-turn-password}"
+    restart: unless-stopped
+
+  # Optional Continuous SQLite WAL Replication to Cloudflare R2 / S3
+  # Run with: docker compose --profile https --profile backup up -d
+  litestream:
+    image: litestream/litestream:0.3
+    profiles: ["backup"]
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    environment:
+      LITESTREAM_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:-}"
+      LITESTREAM_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:-}"
+      R2_BUCKET: "${R2_BUCKET:-fixdesk-backups}"
+      R2_ENDPOINT: "${R2_ENDPOINT:-}"
+    volumes:
+      - fixdesk_data:/app/data
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    depends_on:
+      fixdesk-server:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   fixdesk_data:
+  caddy_data:
+  caddy_config:

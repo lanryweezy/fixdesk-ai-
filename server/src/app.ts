@@ -3,6 +3,7 @@ import cors from 'cors';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import * as crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { createDatabase } from './db';
 import {
@@ -85,10 +86,20 @@ import {
   type IdentityActionType,
   type IdentityProviderType,
 } from './identityActions';
+import {
+  ensureBillingTables,
+  fulfillPaidOrder,
+  verifyLemonSqueezySignature,
+  verifyPaystackSignature,
+  verifyStripeSignature,
+} from './billing';
+import { createEncryptedSqliteBackup, listEncryptedBackups } from './backups';
+import { sendPasswordResetEmail } from './mailer';
 
 declare global {
   namespace Express {
     interface Request {
+      rawBody?: string;
       auth?: AuthTokenPayload;
       device?: {
         id: string;
@@ -192,8 +203,29 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer, db);
 
+  ensureBillingTables(db);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      organization_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
   app.use(cors());
-  app.use(express.json({ limit: '25mb' }));
+  app.use(
+    express.json({
+      limit: '25mb',
+      verify: (req, _res, buf) => {
+        (req as any).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   // --- Helpers ---
 
@@ -556,6 +588,82 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       },
       organization: serializeOrg(org, user.role === 'org_admin'),
     });
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email) {
+      res.status(400).json({ error: 'Email is required.' });
+      return;
+    }
+
+    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
+    if (user) {
+      const rawToken = generateOpaqueToken('fxrst');
+      const tokenHash = hashOpaqueToken(rawToken);
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+      const now = new Date().toISOString();
+
+      db.prepare(
+        `INSERT INTO password_reset_tokens (id, user_id, organization_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(generateId('RST'), user.id, user.organization_id, tokenHash, expiresAt, now);
+
+      const publicBase = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const resetUrl = `${publicBase}/?resetToken=${encodeURIComponent(rawToken)}`;
+      await sendPasswordResetEmail({
+        to: user.email,
+        userName: user.name,
+        resetUrl,
+        resetToken: rawToken,
+        expiresMinutes: 30,
+      });
+
+      writeAudit(user.organization_id, user.name, 'PASSWORD_RESET_REQUESTED', user.email, 'Success');
+    }
+
+    // Always return generic message to prevent email enumeration
+    res.json({
+      ok: true,
+      message: 'If an account exists for that email, a password reset code has been sent.',
+    });
+  });
+
+  app.post('/api/auth/reset-password', (req, res) => {
+    const rawToken = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    if (!rawToken || newPassword.length < 6) {
+      res.status(400).json({ error: 'Valid reset code and a new password (min 6 chars) are required.' });
+      return;
+    }
+
+    const tokenHash = hashOpaqueToken(rawToken);
+    const row = db
+      .prepare('SELECT * FROM password_reset_tokens WHERE token_hash = ?')
+      .get(tokenHash) as any;
+
+    if (!row || row.used_at || Date.now() > new Date(row.expires_at).getTime()) {
+      res.status(400).json({ error: 'Reset code is invalid or expired.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+      hashPassword(newPassword),
+      row.user_id
+    );
+    db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').run(now, row.id);
+
+    const user = db.prepare('SELECT name, email FROM users WHERE id = ?').get(row.user_id) as any;
+    writeAudit(
+      row.organization_id,
+      user?.name || 'User',
+      'PASSWORD_RESET_COMPLETED',
+      user?.email || row.user_id,
+      'Success'
+    );
+
+    res.json({ ok: true, message: 'Password updated. You can now sign in with your new password.' });
   });
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
@@ -1330,6 +1438,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     res.json({
       type: 'message',
       channelId: channel,
+      replyToId: activity.id || null,
+      conversation: activity.conversation || null,
       text: result.replyText,
       ticketId: result.ticketId,
       escalatedToHuman: result.escalatedToHuman,
@@ -1337,12 +1447,38 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     });
   });
 
-  // Two-Way Slack Events API Endpoint
+  // Two-Way Slack Events API Endpoint (with HMAC-SHA256 signing-secret + replay protection)
   app.post('/api/bots/slack/events', async (req, res) => {
     const body = req.body || {};
     if (body.type === 'url_verification' && body.challenge) {
       res.json({ challenge: body.challenge });
       return;
+    }
+
+    const slackSigningSecret = (process.env.SLACK_SIGNING_SECRET || '').trim();
+    if (slackSigningSecret) {
+      const tsHeader = String(req.headers['x-slack-request-timestamp'] || '');
+      const sigHeader = String(req.headers['x-slack-signature'] || '');
+      const tsNum = Number(tsHeader);
+      const rawBody = req.rawBody ?? JSON.stringify(body);
+      if (
+        !Number.isFinite(tsNum) ||
+        Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300 ||
+        !sigHeader.startsWith('v0=')
+      ) {
+        res.status(401).json({ error: 'Invalid or stale Slack request signature.' });
+        return;
+      }
+      const expectedSig = `v0=${crypto
+        .createHmac('sha256', slackSigningSecret)
+        .update(`v0:${tsHeader}:${rawBody}`, 'utf8')
+        .digest('hex')}`;
+      const a = Buffer.from(sigHeader, 'utf8');
+      const b = Buffer.from(expectedSig, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ error: 'Slack HMAC-SHA256 signature mismatch.' });
+        return;
+      }
     }
 
     const secret = String(req.headers['x-fixdesk-webhook-secret'] || req.query.secret || '');
@@ -1355,21 +1491,29 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     }
 
     const evt = body.event || body;
+    // Ignore bot's own messages to prevent feedback loops
+    if (evt.bot_id || evt.subtype === 'bot_message') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
     const text = String(evt.text || '').trim();
     if (!text) {
       res.json({ ok: true });
       return;
     }
 
+    const threadTs = String(evt.thread_ts || evt.ts || '');
     const result = await handleChatBotMessage(db, org.id, getOrgAiConfig(org.id), {
       channel: 'slack',
-      externalConversationId: String(evt.thread_ts || evt.channel || generateId('SLK')),
+      externalConversationId: String(threadTs || evt.channel || generateId('SLK')),
       senderName: String(evt.user_name || evt.user || 'Slack User'),
       text,
     });
 
     res.json({
       ok: true,
+      channel: evt.channel || null,
+      threadTs: threadTs || null,
       replyText: result.replyText,
       ticketId: result.ticketId,
       escalatedToHuman: result.escalatedToHuman,
@@ -2706,12 +2850,44 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     res.json({ exportedAt: new Date().toISOString(), organizationId: req.auth!.orgId, auditLogs: rows });
   });
 
-  // --- Remote ICE/TURN Config ---
+  // --- Remote ICE/TURN Config (Cloudflare Calls free 1TB TURN + Coturn fallback) ---
 
-  app.get('/api/remote/ice-servers', requireAuth, (_req, res) => {
-    const iceServers: Array<{ urls: string; username?: string; credential?: string }> = [
+  app.get('/api/remote/ice-servers', requireAuth, async (_req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
       { urls: process.env.STUN_URL || 'stun:stun.l.google.com:19302' },
     ];
+
+    const cfTokenId = (process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
+    const cfApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+    if (cfTokenId && cfApiToken) {
+      try {
+        const cfRes = await fetch(
+          `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfTokenId)}/credentials/generate`,
+          {
+            method: 'POST',
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              Authorization: `Bearer ${cfApiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ttl: 86400 }),
+          }
+        );
+        if (cfRes.ok) {
+          const cfData = (await cfRes.json()) as any;
+          if (cfData?.iceServers) {
+            if (Array.isArray(cfData.iceServers)) {
+              iceServers.push(...cfData.iceServers);
+            } else {
+              iceServers.push(cfData.iceServers);
+            }
+          }
+        }
+      } catch {
+        // Fall through to static TURN_URL if Cloudflare Calls API unreachable
+      }
+    }
+
     if (process.env.TURN_URL) {
       iceServers.push({
         urls: process.env.TURN_URL,
@@ -2720,6 +2896,201 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       });
     }
     res.json({ iceServers });
+  });
+
+  // --- Automated Commercial Billing Webhooks (Paystack / Stripe / LemonSqueezy) ---
+
+  app.post('/api/billing/webhooks/paystack', async (req, res) => {
+    const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+    if (!secret) {
+      res.status(503).json({ error: 'PAYSTACK_SECRET_KEY is not configured.' });
+      return;
+    }
+    const rawBody = req.rawBody ?? JSON.stringify(req.body || {});
+    const sig = String(req.headers['x-paystack-signature'] || '');
+    if (!verifyPaystackSignature(rawBody, sig, secret)) {
+      res.status(401).json({ error: 'Invalid Paystack webhook signature.' });
+      return;
+    }
+
+    const evt = req.body || {};
+    if (evt.event !== 'charge.success') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    const d = evt.data || {};
+    const email = String(d.customer?.email || '').trim();
+    if (!email) {
+      res.status(400).json({ error: 'Missing customer email in Paystack payload.' });
+      return;
+    }
+
+    const result = await fulfillPaidOrder(db, {
+      provider: 'paystack',
+      externalRef: String(d.reference || d.id || generateId('PS')),
+      customerEmail: email,
+      customerName:
+        [d.customer?.first_name, d.customer?.last_name].filter(Boolean).join(' ') ||
+        d.metadata?.organizationName ||
+        email.split('@')[0],
+      organizationId: d.metadata?.organizationId || null,
+      planHint: d.metadata?.planId || d.plan?.name || null,
+      amountMinor: Number(d.amount || 0),
+      currency: String(d.currency || 'NGN'),
+    });
+
+    res.status(result.duplicate ? 200 : 201).json({
+      ok: true,
+      duplicate: result.duplicate,
+      orderId: result.order.id,
+      planId: result.order.planId,
+      licenseKey: result.order.licenseKey,
+      autoActivated: result.order.autoActivated,
+      emailDelivered: result.order.emailDelivered,
+    });
+  });
+
+  app.post('/api/billing/webhooks/stripe', async (req, res) => {
+    const secret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      res.status(503).json({ error: 'STRIPE_WEBHOOK_SECRET is not configured.' });
+      return;
+    }
+    const rawBody = req.rawBody ?? JSON.stringify(req.body || {});
+    const sig = String(req.headers['stripe-signature'] || '');
+    if (!verifyStripeSignature(rawBody, sig, secret)) {
+      res.status(401).json({ error: 'Invalid Stripe webhook signature.' });
+      return;
+    }
+
+    const evt = req.body || {};
+    if (evt.type !== 'checkout.session.completed' && evt.type !== 'invoice.paid') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    const obj = evt.data?.object || {};
+    const email = String(obj.customer_details?.email || obj.customer_email || '').trim();
+    if (!email) {
+      res.status(400).json({ error: 'Missing customer email in Stripe event.' });
+      return;
+    }
+
+    const result = await fulfillPaidOrder(db, {
+      provider: 'stripe',
+      externalRef: String(obj.id || evt.id || generateId('STR')),
+      customerEmail: email,
+      customerName: obj.customer_details?.name || obj.metadata?.organizationName || email.split('@')[0],
+      organizationId: obj.metadata?.organizationId || null,
+      planHint: obj.metadata?.planId || null,
+      amountMinor: Number(obj.amount_total || obj.amount_paid || 0),
+      currency: String(obj.currency || 'USD').toUpperCase(),
+    });
+
+    res.status(result.duplicate ? 200 : 201).json({
+      ok: true,
+      duplicate: result.duplicate,
+      orderId: result.order.id,
+      planId: result.order.planId,
+      licenseKey: result.order.licenseKey,
+      autoActivated: result.order.autoActivated,
+      emailDelivered: result.order.emailDelivered,
+    });
+  });
+
+  app.post('/api/billing/webhooks/lemonsqueezy', async (req, res) => {
+    const secret = (process.env.LEMONSQUEEZY_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      res.status(503).json({ error: 'LEMONSQUEEZY_WEBHOOK_SECRET is not configured.' });
+      return;
+    }
+    const rawBody = req.rawBody ?? JSON.stringify(req.body || {});
+    const sig = String(req.headers['x-signature'] || '');
+    if (!verifyLemonSqueezySignature(rawBody, sig, secret)) {
+      res.status(401).json({ error: 'Invalid LemonSqueezy webhook signature.' });
+      return;
+    }
+
+    const evt = req.body || {};
+    const eventName = String(evt.meta?.event_name || '');
+    if (eventName !== 'order_created' && eventName !== 'subscription_payment_success') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    const attrs = evt.data?.attributes || {};
+    const custom = evt.meta?.custom_data || {};
+    const email = String(attrs.user_email || custom.email || '').trim();
+    if (!email) {
+      res.status(400).json({ error: 'Missing user_email in LemonSqueezy payload.' });
+      return;
+    }
+
+    const result = await fulfillPaidOrder(db, {
+      provider: 'lemonsqueezy',
+      externalRef: String(evt.data?.id || attrs.order_number || generateId('LS')),
+      customerEmail: email,
+      customerName: attrs.user_name || custom.organizationName || email.split('@')[0],
+      organizationId: custom.organizationId || null,
+      planHint: custom.planId || attrs.first_order_item?.variant_name || attrs.first_order_item?.product_name || null,
+      amountMinor: Number(attrs.total || 0),
+      currency: String(attrs.currency || 'USD').toUpperCase(),
+    });
+
+    res.status(result.duplicate ? 200 : 201).json({
+      ok: true,
+      duplicate: result.duplicate,
+      orderId: result.order.id,
+      planId: result.order.planId,
+      licenseKey: result.order.licenseKey,
+      autoActivated: result.order.autoActivated,
+      emailDelivered: result.order.emailDelivered,
+    });
+  });
+
+  app.get('/api/billing/orders', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM billing_orders WHERE organization_id = ? ORDER BY created_at DESC LIMIT 50')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        provider: r.provider,
+        externalRef: r.external_ref,
+        customerEmail: r.customer_email,
+        customerName: r.customer_name,
+        planId: r.plan_id,
+        amountMinor: r.amount_minor,
+        currency: r.currency,
+        emailDelivered: Boolean(r.email_delivered),
+        autoActivated: Boolean(r.auto_activated),
+        createdAt: r.created_at,
+      }))
+    );
+  });
+
+  // --- Encrypted SQLite Backups ---
+
+  const backupDir =
+    process.env.FIXDESK_BACKUP_DIR || path.join(path.dirname(dbPath === ':memory:' ? process.cwd() : dbPath), 'backups');
+
+  app.post('/api/admin/backups/create', requireAuth, requireRoles('org_admin'), (req, res) => {
+    try {
+      const meta = createEncryptedSqliteBackup(db, backupDir);
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'ENCRYPTED_BACKUP_CREATED',
+        meta.filename,
+        'Success',
+        `${meta.sizeBytes} bytes (AES-256-GCM)`
+      );
+      res.status(201).json(meta);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Backup failed' });
+    }
+  });
+
+  app.get('/api/admin/backups', requireAuth, requireRoles('org_admin'), (_req, res) => {
+    res.json(listEncryptedBackups(backupDir));
   });
 
   // --- Centralized Multi-Provider AI Gateway ---

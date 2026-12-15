@@ -1,0 +1,22 @@
+{
+	email {$CADDY_EMAIL:admin@example.com}
+}
+
+{$FIXDESK_DOMAIN:support.example.com} {
+	encode zstd gzip
+
+	# Security headers for enterprise B2B SaaS & WebRTC screen sharing
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Reverse proxy HTTP + WebSocket signaling (/ws) to FixDesk Node server
+	reverse_proxy fixdesk-server:4000 {
+		flush_interval -1
+		header_up X-Real-IP {remote_host}
+	}
+}

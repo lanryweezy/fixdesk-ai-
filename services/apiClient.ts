@@ -824,4 +824,65 @@ export class FixDeskApiClient {
       method: 'DELETE',
     });
   }
+
+  // Password Reset (static unauthenticated helpers)
+  static async forgotPassword(serverUrl: string, email: string): Promise<{ ok: boolean; message: string }> {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not send reset code');
+    return data;
+  }
+
+  static async resetPassword(
+    serverUrl: string,
+    token: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, newPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not reset password');
+    return data;
+  }
+
+  // Encrypted Backups & Automated Billing Orders
+  createEncryptedBackup() {
+    return this.request<{
+      filename: string;
+      sizeBytes: number;
+      createdAt: string;
+      encrypted: true;
+    }>('/api/admin/backups/create', { method: 'POST' });
+  }
+
+  listEncryptedBackups() {
+    return this.request<
+      Array<{ filename: string; sizeBytes: number; createdAt: string; encrypted: true }>
+    >('/api/admin/backups');
+  }
+
+  listBillingOrders() {
+    return this.request<
+      Array<{
+        id: string;
+        provider: string;
+        externalRef: string;
+        customerEmail: string;
+        customerName: string;
+        planId: string;
+        amountMinor: number;
+        currency: string;
+        emailDelivered: boolean;
+        autoActivated: boolean;
+        createdAt: string;
+      }>
+    >('/api/billing/orders');
+  }
 }

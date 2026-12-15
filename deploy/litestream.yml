@@ -1,0 +1,13 @@
+# Continuous SQLite WAL replication to Cloudflare R2 (10 GB free) or AWS S3
+dbs:
+  - path: /app/data/fixdesk.sqlite
+    replicas:
+      - type: s3
+        bucket: ${R2_BUCKET}
+        path: fixdesk-prod/fixdesk.sqlite
+        endpoint: ${R2_ENDPOINT}
+        region: auto
+        force-path-style: true
+        sync-interval: 10s
+        retention: 168h
+        snapshot-interval: 24h

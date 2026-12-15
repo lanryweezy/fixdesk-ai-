@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   FixDeskApiClient,
   getDefaultServerUrl,
@@ -18,20 +18,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onContinueOffline,
   onBackToLanding,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(initialMode);
   const [serverUrl, setServerUrl] = useState(getDefaultServerUrl());
   const [organizationName, setOrganizationName] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get('resetToken');
+      if (urlToken) {
+        setResetToken(urlToken);
+        setMode('reset');
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     setIsSubmitting(true);
     try {
+      if (mode === 'forgot') {
+        const res = await FixDeskApiClient.forgotPassword(serverUrl, email);
+        setNotice(res.message);
+        setMode('reset');
+        return;
+      }
+      if (mode === 'reset') {
+        const res = await FixDeskApiClient.resetPassword(serverUrl, resetToken, password);
+        setNotice(res.message);
+        setPassword('');
+        setResetToken('');
+        setMode('login');
+        return;
+      }
       const session =
         mode === 'register'
           ? await FixDeskApiClient.register(serverUrl, {
@@ -75,52 +105,71 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         <div className="bg-white border border-[#E6E5E0] rounded-lg p-6">
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
-            {mode === 'login' ? 'Sign in to workspace' : 'Create organization'}
+            {mode === 'login'
+              ? 'Sign in to workspace'
+              : mode === 'register'
+              ? 'Create organization'
+              : mode === 'forgot'
+              ? 'Reset password'
+              : 'Set new password'}
           </h1>
           <p className="text-xs text-[#71717A] mt-1">
             {mode === 'login'
               ? 'Authenticate with your FixDesk server account.'
-              : 'Provision a new multi-tenant IT workspace and admin account.'}
+              : mode === 'register'
+              ? 'Provision a new multi-tenant IT workspace and admin account.'
+              : mode === 'forgot'
+              ? 'Enter your work email and we will send a single-use reset code.'
+              : 'Enter the reset code from your email and choose a new password.'}
           </p>
 
-          <div className="grid grid-cols-2 gap-1 bg-[#F5F4F0] p-1 rounded-md mt-5 mb-5 border border-[#ECECE7]">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-              className={`py-1.5 text-xs font-medium rounded transition-colors ${
-                mode === 'login'
-                  ? 'bg-white text-[#111113] border border-[#E6E5E0]'
-                  : 'text-[#71717A] hover:text-[#111113]'
-              }`}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-              className={`py-1.5 text-xs font-medium rounded transition-colors ${
-                mode === 'register'
-                  ? 'bg-white text-[#111113] border border-[#E6E5E0]'
-                  : 'text-[#71717A] hover:text-[#111113]'
-              }`}
-            >
-              Create org
-            </button>
-          </div>
-
-          {error && (
-            <div className="mb-4 px-3 py-2 rounded-md bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
-              {error}
+          {(mode === 'login' || mode === 'register') && (
+            <div className="grid grid-cols-2 gap-1 bg-[#F5F4F0] p-1 rounded-md mt-5 mb-5 border border-[#ECECE7]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setNotice('');
+                }}
+                className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                  mode === 'login'
+                    ? 'bg-white text-[#111113] border border-[#E6E5E0]'
+                    : 'text-[#71717A] hover:text-[#111113]'
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                  setNotice('');
+                }}
+                className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                  mode === 'register'
+                    ? 'bg-white text-[#111113] border border-[#E6E5E0]'
+                    : 'text-[#71717A] hover:text-[#111113]'
+                }`}
+              >
+                Create org
+              </button>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          {error && (
+            <div className="mb-4 mt-4 px-3 py-2 rounded-md bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div className="mb-4 mt-4 px-3 py-2 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+              {notice}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-3.5 mt-4">
             <div>
               <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
                 Server URL
@@ -166,34 +215,69 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </>
             )}
 
-            <div>
-              <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
-                Work Email
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@company.com"
-                className={inputClass}
-              />
-            </div>
+            {mode !== 'reset' && (
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
+                  Work Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@company.com"
+                  className={inputClass}
+                />
+              </div>
+            )}
 
-            <div>
-              <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className={inputClass}
-              />
-            </div>
+            {mode === 'reset' && (
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
+                  Reset Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={resetToken}
+                  onChange={(e) => setResetToken(e.target.value)}
+                  placeholder="fxrst_..."
+                  className={`${inputClass} font-mono text-xs`}
+                />
+              </div>
+            )}
+
+            {mode !== 'forgot' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                    {mode === 'reset' ? 'New Password' : 'Password'}
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className="text-[11px] text-[#71717A] hover:text-[#111113] underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className={inputClass}
+                />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -201,11 +285,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               className="w-full py-2.5 bg-[#111113] hover:bg-[#27272A] text-white text-sm font-medium rounded-md transition-colors disabled:opacity-50 mt-2"
             >
               {isSubmitting
-                ? 'Connecting...'
+                ? 'Please wait...'
                 : mode === 'register'
                 ? 'Create organization'
+                : mode === 'forgot'
+                ? 'Send reset code'
+                : mode === 'reset'
+                ? 'Update password'
                 : 'Sign in'}
             </button>
+
+            {(mode === 'forgot' || mode === 'reset') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                }}
+                className="w-full py-1.5 text-xs text-[#71717A] hover:text-[#111113]"
+              >
+                &larr; Back to sign in
+              </button>
+            )}
           </form>
         </div>
 

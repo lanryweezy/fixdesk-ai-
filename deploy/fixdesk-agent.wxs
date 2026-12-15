@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  FixDesk AI Windows MSI Installer Manifest (WiX v4)
+  Build: wix build deploy\fixdesk-agent.wxs -o dist-installer\FixDesk-Agent.msi
+  Silent GPO / Intune Deploy:
+    msiexec /i FixDesk-Agent.msi /qn SERVERURL="https://support.company.com" ENROLLTOKEN="fxenroll_xxx"
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="FixDesk AI Endpoint Agent"
+    Manufacturer="FixDesk AI"
+    Version="0.2.0"
+    UpgradeCode="9F4E2D1A-8B53-4D7E-A912-3C77F1A8E210"
+    Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of FixDesk AI Endpoint Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="SERVERURL" Secure="yes" />
+    <Property Id="ENROLLTOKEN" Secure="yes" />
+    <Property Id="DEVICEGROUP" Value="General" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="FixDeskAI" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
+      <Component Id="FixDeskAgentExe" Guid="7C2B1E44-1122-4B6A-8D11-9012AABBCC01">
+        <File Id="AgentBinary" Source="..\sidecars\fixdesk-agent\target\release\fixdesk-agent.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="FixDeskInputExe" Guid="7C2B1E44-1122-4B6A-8D11-9012AABBCC02">
+        <File Id="InputBinary" Source="..\sidecars\fixdesk-input\target\release\fixdesk-input.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <CustomAction
+      Id="EnrollAgent"
+      FileRef="AgentBinary"
+      ExeCommand='enroll --server "[SERVERURL]" --token "[ENROLLTOKEN]" --group "[DEVICEGROUP]"'
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <CustomAction
+      Id="RegisterAgentTask"
+      Directory="INSTALLFOLDER"
+      ExeCommand='schtasks.exe /Create /F /RU "SYSTEM" /RL HIGHEST /SC ONSTART /TN "FixDeskAIAgent" /TR "\"[INSTALLFOLDER]fixdesk-agent.exe\" run --interval 30"'
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <CustomAction
+      Id="StartAgentTask"
+      Directory="INSTALLFOLDER"
+      ExeCommand='schtasks.exe /Run /TN "FixDeskAIAgent"'
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="EnrollAgent" After="InstallFiles" Condition="NOT Installed AND SERVERURL AND ENROLLTOKEN" />
+      <Custom Action="RegisterAgentTask" After="EnrollAgent" Condition="NOT Installed" />
+      <Custom Action="StartAgentTask" After="RegisterAgentTask" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+
+    <Feature Id="MainFeature" Title="FixDesk AI Endpoint Agent" Level="1">
+      <ComponentGroupRef Id="AgentComponents" />
+    </Feature>
+  </Package>
+</Wix>
