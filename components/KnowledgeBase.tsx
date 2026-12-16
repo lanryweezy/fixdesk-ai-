@@ -114,12 +114,44 @@ export const KnowledgeBase: React.FC<KnowledgeBaseProps> = ({
         </div>
 
         {role === 'admin' && (
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="px-3.5 py-1.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 transition-opacity self-start sm:self-auto"
-          >
-            New article
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {backend.isCloudMode() && (
+              <label className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] text-xs font-medium hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21] cursor-pointer">
+                Upload SOP (.md/.txt)
+                <input
+                  type="file"
+                  accept=".md,.txt,.csv,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const client = getActiveApiClient();
+                    if (!client) return;
+                    try {
+                      const content = await f.text();
+                      const res = await client.ingestSopDocument({
+                        title: f.name.replace(/\.[^.]+$/, ''),
+                        content,
+                        tags: ['SOP'],
+                      });
+                      addToast(`Indexed "${res.documentTitle}" into ${res.chunksCreated} RAG chunk(s)`, 'success');
+                      const refreshed = await backend.getSolutions();
+                      setSolutions(refreshed);
+                    } catch (err) {
+                      addToast(`SOP upload failed: ${(err as Error).message}`, 'error');
+                    }
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            )}
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 transition-opacity"
+            >
+              New article
+            </button>
+          </div>
         )}
       </div>
 

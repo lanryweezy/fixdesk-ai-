@@ -6,6 +6,7 @@ import {
   pickLeastLoadedTechnician,
   type AutonomousResolutionOutcome,
 } from './autonomousResolver';
+import { detectLanguage, localizedEscalationFooter, localizedGreeting } from './language';
 
 export interface ChatBotTurnInput {
   channel: 'skype' | 'teams' | 'slack' | 'clickup';
@@ -13,14 +14,78 @@ export interface ChatBotTurnInput {
   senderName: string;
   senderEmail?: string;
   text: string;
+  slackChannelId?: string;
+  slackThreadTs?: string;
+  teamsServiceUrl?: string;
+  teamsActivityId?: string;
 }
 
 export interface ChatBotTurnResult {
   ticketId: string;
   replyText: string;
+  language: string;
+  outboundDispatched: boolean;
   escalatedToHuman: boolean;
   assignedTechnician?: string;
   outcome: AutonomousResolutionOutcome;
+}
+
+/**
+ * Item #19: Outbound Slack `chat.postMessage` & Microsoft Teams Bot Framework REST callback push.
+ */
+async function dispatchOutboundBotReply(input: ChatBotTurnInput, replyText: string): Promise<boolean> {
+  if (input.channel === 'slack' && process.env.SLACK_BOT_TOKEN && input.slackChannelId) {
+    try {
+      const res = await fetch('https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          Authorization: `Bearer ${process.env.SLACK_BOT_TOKEN.trim()}`,
+        },
+        body: JSON.stringify({
+          channel: input.slackChannelId,
+          text: replyText,
+          ...(input.slackThreadTs ? { thread_ts: input.slackThreadTs } : {}),
+        }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  if (
+    (input.channel === 'teams' || input.channel === 'skype') &&
+    process.env.TEAMS_BOT_BEARER_TOKEN &&
+    input.teamsServiceUrl &&
+    input.externalConversationId
+  ) {
+    try {
+      const base = input.teamsServiceUrl.replace(/\/$/, '');
+      const res = await fetch(
+        `${base}/v3/conversations/${encodeURIComponent(input.externalConversationId)}/activities`,
+        {
+          method: 'POST',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.TEAMS_BOT_BEARER_TOKEN.trim()}`,
+          },
+          body: JSON.stringify({
+            type: 'message',
+            text: replyText,
+            ...(input.teamsActivityId ? { replyToId: input.teamsActivityId } : {}),
+          }),
+        }
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -131,17 +196,22 @@ export async function handleChatBotMessage(
   }
 
   const firstName = (input.senderName || 'there').trim().split(/\s+/)[0];
+  const lang = detectLanguage(cleanText);
+  const greeting = localizedGreeting(lang.code, firstName);
   const replyText = outcome.escalatedToHuman
-    ? `[Ticket ${ticketId}] Hi ${firstName}, ${outcome.responseMessage}${
-        assignedTechName ? `\nAssigned IT engineer: ${assignedTechName} (they have your full chat context and can jump in directly).` : ''
+    ? `[Ticket ${ticketId}] ${greeting}, ${outcome.responseMessage}${
+        assignedTechName ? `\n${localizedEscalationFooter(lang.code, ticketId, assignedTechName)}` : ''
       }`
-    : `[Ticket ${ticketId} - AI Resolved] Hi ${firstName}, here is how to fix this:\n\n${outcome.responseMessage}`;
+    : `[Ticket ${ticketId} - AI Resolved] ${greeting}, here is how to fix this:\n\n${outcome.responseMessage}`;
 
+  const outboundDispatched = await dispatchOutboundBotReply(input, replyText);
   onNotify?.(existing ? 'ticket:updated' : 'ticket:created', ticketId, outcome.escalatedToHuman);
 
   return {
     ticketId,
     replyText,
+    language: lang.name,
+    outboundDispatched,
     escalatedToHuman: outcome.escalatedToHuman,
     assignedTechnician: assignedTechName,
     outcome,

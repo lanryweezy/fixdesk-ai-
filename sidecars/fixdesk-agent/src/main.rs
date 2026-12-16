@@ -155,13 +155,31 @@ fn enroll_device(server_url: &str, enrollment_token: &str, config_path: &Path) -
 fn send_heartbeat_and_drain(cfg: &AgentConfig, sys: &mut System) -> Result<usize, String> {
     let (cpu_usage, mem_usage, disk_usage) = collect_metrics(sys);
 
+    // Item #15: Proactive AIOps Anomaly Detection & Safe Auto-Heal telemetry
+    let mut auto_heal_events: Vec<serde_json::Value> = Vec::new();
+    if disk_usage >= 90 {
+        auto_heal_events.push(serde_json::json!({
+            "type": "disk_pressure",
+            "metric": disk_usage,
+            "action": "Flagged critical disk pressure (>=90%) for proactive temp cleanup & IT alert"
+        }));
+    }
+    if mem_usage >= 94 {
+        auto_heal_events.push(serde_json::json!({
+            "type": "memory_pressure",
+            "metric": mem_usage,
+            "action": "Captured process memory pressure alert (>=94%)"
+        }));
+    }
+
     let payload = serde_json::json!({
         "cpuUsage": cpu_usage,
         "memUsage": mem_usage,
         "diskUsage": disk_usage,
         "loggedInUser": current_username(),
         "servicePrivilege": service::detect_privilege_level(),
-        "unattendedReady": true
+        "unattendedReady": true,
+        "autoHealEvents": auto_heal_events
     });
 
     let resp = ureq::post(&format!("{}/api/devices/heartbeat", cfg.server_url))

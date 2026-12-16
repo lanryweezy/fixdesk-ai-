@@ -46,6 +46,22 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
   const [isAutoResolving, setIsAutoResolving] = useState(false);
   const [isVerifyingAi, setIsVerifyingAi] = useState(false);
   const [isSyncingChannels, setIsSyncingChannels] = useState(false);
+  const [liveViewers, setLiveViewers] = useState<Array<{ userId: string; userName: string }>>([]);
+
+  useEffect(() => {
+    const client = getActiveApiClient();
+    if (!client || role !== 'admin') return;
+    client.sendRealtime('presence:ticket_enter', { ticketId: ticket.id });
+    const off = client.on('presence:ticket_viewers', (ev) => {
+      if (ev?.ticketId === ticket.id && Array.isArray(ev.viewers)) {
+        setLiveViewers(ev.viewers.filter((v: any) => v.userName !== userName));
+      }
+    });
+    return () => {
+      off();
+      client.sendRealtime('presence:ticket_leave', { ticketId: ticket.id });
+    };
+  }, [ticket.id, role, userName]);
   const [identityTargetEmail, setIdentityTargetEmail] = useState('');
   const [isRunningIdentity, setIsRunningIdentity] = useState(false);
   const [isResolutionModalOpen, setIsResolutionModalOpen] = useState(false);
@@ -467,6 +483,11 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
           Back to tickets
         </button>
         <div className="flex items-center gap-2.5 text-xs">
+          {liveViewers.length > 0 && (
+            <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-mono text-[10px]">
+              Viewing now: {liveViewers.map((v) => v.userName).join(', ')}
+            </span>
+          )}
           <span className="font-mono text-[#71717A]">{id}</span>
           <span className="text-[#D4D4CE] dark:text-[#323238]">/</span>
           <span className="inline-flex items-center gap-1.5 font-medium text-[#111113] dark:text-[#F4F4F5]">

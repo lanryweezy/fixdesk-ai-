@@ -58,11 +58,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [bundleAnalysis, setBundleAnalysis] = useState<SupportBundleAnalysis | null>(null);
   const [isAnalyzingBundle, setIsAnalyzingBundle] = useState(false);
   const [aiMetrics, setAiMetrics] = useState<AiResolutionMetrics | null>(null);
+  const [roiMetrics, setRoiMetrics] = useState<{
+    hoursSaved: number;
+    costSavedUsd: number;
+    projectedAnnualSavingsUsd: number;
+    deflectionRatePercent: number;
+  } | null>(null);
 
   useEffect(() => {
     const client = getActiveApiClient();
     if (!client) return;
     client.getAiMetrics().then(setAiMetrics).catch(() => {});
+    client.getOrgRoiMetrics().then(setRoiMetrics).catch(() => {});
   }, [tickets]);
 
   useEffect(() => {
@@ -324,6 +331,46 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <ReactMarkdown>{bundleAnalysis.analysis}</ReactMarkdown>
           </div>
         </Card>
+      )}
+
+      {/* Item #16: Executive AI Deflection & ROI Savings Strip */}
+      {role === 'admin' && roiMetrics && (
+        <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#16161A] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              Executive IT ROI (Verified AI Deflection)
+            </div>
+            <div className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+              Calculated from autonomous Tier-1 resolutions at 28 min / $65 hr blended IT rate.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-6 font-mono text-xs tabular-nums">
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">Deflection</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                {roiMetrics.deflectionRatePercent}%
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">Hours Saved</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                {roiMetrics.hoursSaved} hrs
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">Support Saved</span>
+              <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                ${roiMetrics.costSavedUsd.toLocaleString()}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">Projected / Yr</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                ${roiMetrics.projectedAnnualSavingsUsd.toLocaleString()}
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Joined 4-Column KPI Strip */}

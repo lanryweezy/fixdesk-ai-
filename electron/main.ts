@@ -1572,6 +1572,39 @@ ipcMain.handle('set-privacy-curtain', (_event, enabled: boolean) => {
   return setPrivacyCurtainEnabled(Boolean(enabled));
 });
 
+// Item #14: Pre-action 1-second click highlight ring on remote employee screen
+ipcMain.handle('show-click-preview', (_event, payload: { x: number; y: number; label?: string }) => {
+  const primary = screen.getPrimaryDisplay().bounds;
+  const px = Math.round(primary.x + Math.max(0, Math.min(1, Number(payload?.x || 0.5))) * primary.width);
+  const py = Math.round(primary.y + Math.max(0, Math.min(1, Number(payload?.y || 0.5))) * primary.height);
+  const ring = new BrowserWindow({
+    x: px - 36,
+    y: py - 36,
+    width: 72,
+    height: 72,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    focusable: false,
+    resizable: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  ring.setIgnoreMouseEvents(true);
+  const html = encodeURIComponent(
+    `<!doctype html><html><body style="margin:0;background:transparent;display:flex;align-items:center;justify-content:center;width:72px;height:72px;overflow:hidden;">
+      <div style="width:52px;height:52px;border-radius:50%;border:3px solid #2563EB;background:rgba(37,99,235,0.18);display:flex;align-items:center;justify-content:center;">
+        <div style="width:10px;height:10px;border-radius:50%;background:#2563EB;"></div>
+      </div>
+    </body></html>`
+  );
+  void ring.loadURL(`data:text/html;charset=utf-8,${html}`);
+  setTimeout(() => {
+    if (!ring.isDestroyed()) ring.close();
+  }, 1000);
+  return { ok: true };
+});
+
 ipcMain.handle('input-set-armed', (_event, armed: boolean) => {
   inputDriver.setArmed(Boolean(armed));
   return inputDriver.getStatus();

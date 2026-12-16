@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 interface LandingPageProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
   onContinueOffline: () => void;
+  onStartDemoSandbox?: () => Promise<void> | void;
 }
 
 const COMPARISON_ROWS = [
@@ -60,9 +61,11 @@ const COMPARISON_ROWS = [
 export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenAuth,
   onContinueOffline,
+  onStartDemoSandbox,
 }) => {
   const [billingMode, setBillingMode] = useState<'saas' | 'perpetual'>('saas');
   const [annualBilling, setAnnualBilling] = useState(true);
+  const [isLaunchingDemo, setIsLaunchingDemo] = useState(false);
 
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-[#111113] font-sans selection:bg-[#111113] selection:text-white">
@@ -144,6 +147,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Start free (up to 15 endpoints)
               </button>
+              {onStartDemoSandbox && (
+                <button
+                  type="button"
+                  disabled={isLaunchingDemo}
+                  onClick={async () => {
+                    setIsLaunchingDemo(true);
+                    try {
+                      await onStartDemoSandbox();
+                    } finally {
+                      setIsLaunchingDemo(false);
+                    }
+                  }}
+                  className="px-5 py-2.5 bg-white border border-[#111113] text-[#111113] text-sm font-medium rounded-md hover:bg-[#F4F3EF] transition-colors disabled:opacity-50"
+                >
+                  {isLaunchingDemo ? 'Starting Sandbox...' : 'Try Live Sandbox (No Signup)'}
+                </button>
+              )}
               <a
                 href="#pricing"
                 className="px-5 py-2.5 bg-white border border-[#D4D3CE] text-[#111113] text-sm font-medium rounded-md hover:border-[#111113] transition-colors"

@@ -8,6 +8,7 @@ export interface AuthTokenPayload {
   role: UserRole;
   email: string;
   name: string;
+  ver?: number;
   iat: number;
   exp: number;
 }

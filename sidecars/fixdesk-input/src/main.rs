@@ -483,11 +483,80 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
     }
 }
 
+fn dump_os_ui_tree() -> Vec<serde_json::Value> {
+    if cfg!(target_os = "windows") {
+        let ps = r#"
+Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes;
+$root = [System.Windows.Automation.AutomationElement]::FocusedElement;
+if ($null -eq $root) { $root = [System.Windows.Automation.AutomationElement]::RootElement }
+$walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker;
+$win = $root;
+while ($win -ne $null -and $win.Current.ControlType.Id -ne 50032 -and $win.Current.ControlType.Id -ne 50033) {
+  $parent = $walk.GetParent($win);
+  if ($parent -eq $null -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+  $win = $parent;
+}
+$cond = [System.Windows.Automation.Condition]::TrueCondition;
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond);
+$sw = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width;
+$sh = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height;
+if (-not $sw) { $sw = 1920 }; if (-not $sh) { $sh = 1080 };
+$out = @();
+for ($i = 0; $i -lt [Math]::Min($all.Count, 80); $i++) {
+  $el = $all.Item($i);
+  $name = $el.Current.Name;
+  $r = $el.Current.BoundingRectangle;
+  if ($name -and $r.Width -gt 4 -and $r.Height -gt 4 -and -not [double]::IsInfinity($r.X)) {
+    $out += [PSCustomObject]@{
+      name = $name;
+      controlType = $el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','';
+      x = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.X / $sw)), 4);
+      y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.Y / $sh)), 4);
+      width = [Math]::Round([Math]::Min(1, $r.Width / $sw), 4);
+      height = [Math]::Round([Math]::Min(1, $r.Height / $sh), 4);
+    }
+  }
+}
+$out | ConvertTo-Json -Compress
+"#;
+        if let Ok(output) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", ps])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(arr) = val.as_array() {
+                    return arr.clone();
+                } else if val.is_object() {
+                    return vec![val];
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let daemon = args.iter().any(|a| a == "--daemon");
     let check = args.iter().any(|a| a == "--check");
+    let ui_tree = args.iter().any(|a| a == "--ui-tree");
+
+    if ui_tree {
+        // Item #11: Read native OS Accessibility / Windows UI Automation elements in normalized [0..1] coords
+        let elements = dump_os_ui_tree();
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "elements": elements
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
 
     let mut enigo = match Enigo::new(&Settings::default()) {
         Ok(instance) => instance,

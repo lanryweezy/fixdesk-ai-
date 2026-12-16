@@ -967,4 +967,131 @@ export class FixDeskApiClient {
       }>
     >('/api/billing/orders');
   }
+
+  // Items 12, 13, 16, 18: AI Workflows, Goal Decomposition, ROI & SOP Ingest
+  decomposeComputerUseGoal(goal: string, platform = 'win32') {
+    return this.request<{
+      goal: string;
+      providerUsed: string;
+      subTasks: Array<{ id: string; title: string; actionHint: string; checkpoint: string; status: 'pending' | 'completed' }>;
+    }>('/api/ai/computer-use-decompose', {
+      method: 'POST',
+      body: JSON.stringify({ goal, platform }),
+    });
+  }
+  getOrgRoiMetrics(minutes?: number, hourlyRate?: number) {
+    const qs = new URLSearchParams();
+    if (minutes) qs.set('minutes', String(minutes));
+    if (hourlyRate) qs.set('hourlyRate', String(hourlyRate));
+    return this.request<{
+      totalTickets: number;
+      aiResolvedTickets: number;
+      verifiedAiTickets: number;
+      deflectionRatePercent: number;
+      hoursSaved: number;
+      costSavedUsd: number;
+      projectedAnnualSavingsUsd: number;
+    }>(`/api/org/roi-metrics${qs.toString() ? `?${qs.toString()}` : ''}`);
+  }
+  ingestSopDocument(payload: { title: string; content: string; tags?: string[] }) {
+    return this.request<{ documentTitle: string; chunksCreated: number; solutionIds: string[] }>(
+      '/api/solutions/ingest-document',
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  }
+
+  // Items 21-24: SLAs, IT Assets, Lifecycle & Approvals
+  getSlaPolicy() {
+    return this.request<any>('/api/org/sla-policies');
+  }
+  saveSlaPolicy(payload: any) {
+    return this.request<any>('/api/org/sla-policies', { method: 'PUT', body: JSON.stringify(payload) });
+  }
+  listAssets() {
+    return this.request<{ assets: any[]; summary: any }>('/api/assets');
+  }
+  createAsset(payload: any) {
+    return this.request<{ id: string; ok: boolean }>('/api/assets', { method: 'POST', body: JSON.stringify(payload) });
+  }
+  runLifecycleWorkflow(payload: {
+    type: 'onboarding' | 'offboarding';
+    employeeName: string;
+    employeeEmail: string;
+    department?: string;
+    deviceId?: string;
+  }) {
+    return this.request<{ ticketId: string; type: string; checklist: string[]; identityResults: any[] }>(
+      '/api/workflows/lifecycle',
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  }
+
+  // Items 26-30: MSP Console, Checkout, SOC 2 2FA/Audit Chain & Demo Sandbox
+  listMspClients() {
+    return this.request<{ clients: any[]; rollup: any }>('/api/msp/clients');
+  }
+  createMspClient(payload: { clientName: string; brandName?: string; monthlyRetainerUsd?: number }) {
+    return this.request<any>('/api/msp/clients', { method: 'POST', body: JSON.stringify(payload) });
+  }
+  switchMspClient(clientOrgId: string) {
+    return this.request<{ token: string; user: AuthUser; organization: AuthOrganization }>(
+      `/api/msp/switch/${encodeURIComponent(clientOrgId)}`,
+      { method: 'POST' }
+    );
+  }
+  static async createCheckoutSession(
+    serverUrl: string,
+    payload: { provider: 'paystack' | 'lemonsqueezy' | 'stripe'; planId: string; email: string; organizationId?: string }
+  ) {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/billing/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Checkout failed');
+    return data as { ok: boolean; checkoutUrl: string; amountUsd: number; reference: string; mode: string };
+  }
+  static async startDemoSandbox(serverUrl: string): Promise<AuthSession> {
+    const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/demo-sandbox`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Failed to launch demo sandbox');
+    const session: AuthSession = {
+      serverUrl: serverUrl.replace(/\/$/, ''),
+      token: data.token,
+      user: data.user,
+      organization: data.organization,
+    };
+    saveSession(session);
+    return session;
+  }
+  setupTotp2fa() {
+    return this.request<{ secret: string; otpauthUri: string }>('/api/auth/2fa/setup', { method: 'POST' });
+  }
+  verifyTotp2fa(code: string) {
+    return this.request<{ ok: boolean; totpEnabled: boolean }>('/api/auth/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  }
+  revokeAllSessions() {
+    return this.request<{ ok: boolean; message: string }>('/api/auth/revoke-sessions', { method: 'POST' });
+  }
+  getSecurityControls() {
+    return this.request<{
+      ipAllowlist: string[];
+      brandName: string;
+      brandLogoUrl: string;
+      totpEnabled: boolean;
+      auditChain: { valid: boolean; checkedCount: number; brokenEntryId?: string };
+    }>('/api/org/security-controls');
+  }
+  verifyAuditChain() {
+    return this.request<{ valid: boolean; checkedCount: number; brokenEntryId?: string }>(
+      '/api/audit-logs/verify-chain'
+    );
+  }
 }

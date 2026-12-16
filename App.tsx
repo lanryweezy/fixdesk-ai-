@@ -22,6 +22,7 @@ import { Card } from './components/common/Card';
 import { useToast } from './services/ToastContext';
 import {
   FixDeskApiClient,
+  getDefaultServerUrl,
   loadSavedSession,
   saveSession,
   type AuthSession,
@@ -475,6 +476,15 @@ export default function App() {
         <LandingPage
           onOpenAuth={(mode) => setAuthViewMode(mode)}
           onContinueOffline={() => setStandaloneMode(true)}
+          onStartDemoSandbox={async () => {
+            try {
+              const session = await FixDeskApiClient.startDemoSandbox(getDefaultServerUrl());
+              handleAuthenticated(session);
+              addToast('Launched pre-populated Demo Sandbox — explore freely!', 'success');
+            } catch (err) {
+              addToast(`Could not start Demo Sandbox: ${(err as Error).message}`, 'error');
+            }
+          }}
         />
       );
     }

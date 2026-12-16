@@ -39,6 +39,7 @@ import {
   getPlaybookCommandsForPlatform,
 } from './playbooks';
 import {
+  decomposeComputerUseGoal,
   proposeComputerUseStep,
   refineComputerUseTarget,
 } from './computerUse';
@@ -103,6 +104,41 @@ import {
   listPatchSchedules,
   replaceDevicePatches,
 } from './patches';
+import {
+  computeOrgRoiMetrics,
+  createComputerUseRecipe,
+  ensureAiWorkflowTables,
+  ingestSopDocument,
+  listComputerUseRecipes,
+} from './aiWorkflows';
+import {
+  computeCustomSlaDeadline,
+  ensureServiceDeskTables,
+  getSlaPolicy,
+  ingestInboundEmail,
+  listOrgAssets,
+  listSlaBreachAlerts,
+  runLifecycleWorkflow,
+  saveSlaPolicy,
+} from './serviceDesk';
+import {
+  buildOtpAuthUri,
+  computeAuditEntryHash,
+  ensureSecurityControlColumns,
+  generateTotpSecret,
+  getLatestAuditHash,
+  isIpAllowed,
+  verifyAuditHashChain,
+  verifyTotpCode,
+} from './securityControls';
+import {
+  createMspClientOrg,
+  createSelfServeCheckout,
+  ensureEnterpriseScaleTables,
+  getDatabaseAdapterStatus,
+  listMspClientsWithRollup,
+  provisionDemoSandbox,
+} from './enterpriseScale';
 
 declare global {
   namespace Express {
@@ -213,6 +249,10 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
 
   ensureBillingTables(db);
   ensurePatchTables(db);
+  ensureAiWorkflowTables(db);
+  ensureServiceDeskTables(db);
+  ensureSecurityControlColumns(db);
+  ensureEnterpriseScaleTables(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS password_reset_tokens (
       id TEXT PRIMARY KEY,
@@ -246,18 +286,34 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     outcome: 'Success' | 'Failure' | 'Blocked',
     reason?: string
   ) => {
-    db.prepare(
-      `INSERT INTO audit_logs (id, organization_id, actor_name, action, target, outcome, reason, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      generateId('AUD'),
+    const id = generateId('AUD');
+    const cleanTarget = scrubPII(target);
+    const createdAt = new Date().toISOString();
+    const prevHash = getLatestAuditHash(db, orgId);
+    const entryHash = computeAuditEntryHash(prevHash, {
+      id,
       orgId,
       actorName,
       action,
-      scrubPII(target),
+      target: cleanTarget,
+      outcome,
+      reason: reason || null,
+      createdAt,
+    });
+    db.prepare(
+      `INSERT INTO audit_logs (id, organization_id, actor_name, action, target, outcome, reason, prev_hash, entry_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      orgId,
+      actorName,
+      action,
+      cleanTarget,
       outcome,
       reason || null,
-      new Date().toISOString()
+      prevHash,
+      entryHash,
+      createdAt
     );
   };
 
@@ -444,6 +500,25 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
+    // Check token_version for instant session revocation ("Sign out all devices")
+    const uRow = db
+      .prepare('SELECT token_version FROM users WHERE id = ?')
+      .get(payload.sub) as { token_version?: number } | undefined;
+    if (uRow && payload.ver !== undefined && uRow.token_version && payload.ver < uRow.token_version) {
+      res.status(401).json({ error: 'Session revoked. Please sign in again.' });
+      return;
+    }
+    // Check org IP allowlist when configured
+    const oRow = db
+      .prepare('SELECT ip_allowlist_json FROM organizations WHERE id = ?')
+      .get(payload.orgId) as { ip_allowlist_json?: string } | undefined;
+    if (oRow?.ip_allowlist_json) {
+      const allowlist = JSON.parse(oRow.ip_allowlist_json || '[]') as string[];
+      if (allowlist.length > 0 && !isIpAllowed(String(req.ip || ''), allowlist)) {
+        res.status(403).json({ error: 'Access denied by organization IP allowlist policy.' });
+        return;
+      }
+    }
     req.auth = payload;
     next();
   };
@@ -478,7 +553,23 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   // --- Health ---
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', version: '0.2.0', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      version: '0.2.0',
+      database: getDatabaseAdapterStatus(dbPath),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Item #30: Interactive Guided Demo Sandbox (1-click instant session, no signup required)
+  app.post('/api/auth/demo-sandbox', (_req, res) => {
+    const demo = provisionDemoSandbox(db);
+    const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(demo.orgId) as any;
+    res.status(201).json({
+      token: demo.token,
+      user: demo.user,
+      organization: serializeOrg(org, true),
+    });
   });
 
   // --- Auth & Organization Routes ---
@@ -558,7 +649,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body || {};
+    const { email, password, totpCode } = req.body || {};
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
@@ -572,6 +663,18 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       return;
     }
 
+    if (user.totp_enabled && user.totp_secret_enc) {
+      const secret = decryptSecret(user.totp_secret_enc);
+      if (!totpCode) {
+        res.status(206).json({ requires2fa: true, error: '2FA authenticator code required.' });
+        return;
+      }
+      if (!secret || !verifyTotpCode(secret, String(totpCode))) {
+        res.status(401).json({ error: 'Invalid 2FA authenticator code.' });
+        return;
+      }
+    }
+
     const org = db
       .prepare('SELECT * FROM organizations WHERE id = ?')
       .get(user.organization_id) as any;
@@ -582,6 +685,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       role: user.role,
       email: user.email,
       name: user.name,
+      ver: Number(user.token_version || 1),
     });
 
     writeAudit(user.organization_id, user.name, 'USER_LOGIN', user.email, 'Success');
@@ -1432,6 +1536,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         senderName: String(activity.from?.name || 'Employee'),
         senderEmail: activity.from?.email,
         text,
+        teamsServiceUrl: activity.serviceUrl ? String(activity.serviceUrl) : undefined,
+        teamsActivityId: activity.id ? String(activity.id) : undefined,
       },
       (event, ticketId, escalated) => {
         const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
@@ -1517,6 +1623,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       externalConversationId: String(threadTs || evt.channel || generateId('SLK')),
       senderName: String(evt.user_name || evt.user || 'Slack User'),
       text,
+      slackChannelId: evt.channel ? String(evt.channel) : undefined,
+      slackThreadTs: threadTs || undefined,
     });
 
     res.json({
@@ -2485,6 +2593,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         stepHistory = [],
         lastScreenDiffPct,
         screenResolution,
+        uiTree,
         sessionId,
         ticketId,
       } = req.body || {};
@@ -2506,6 +2615,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
           typeof screenResolution.height === 'number'
             ? { width: screenResolution.width, height: screenResolution.height }
             : undefined,
+        uiTree: Array.isArray(uiTree) ? uiTree : undefined,
       });
 
       const stepId = generateId('CUSTEP');
@@ -3252,6 +3362,468 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
 
   app.get('/api/admin/backups', requireAuth, requireRoles('org_admin'), (_req, res) => {
     res.json(listEncryptedBackups(backupDir));
+  });
+
+  // --- Items 12, 13, 16, 18: AI Workflows, Goal Decomposition, ROI & SOP Ingestion ---
+
+  app.post(
+    '/api/ai/computer-use-decompose',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const { goal, platform = 'win32' } = req.body || {};
+      if (!goal?.trim()) {
+        res.status(400).json({ error: 'goal is required.' });
+        return;
+      }
+      const result = await decomposeComputerUseGoal(getOrgAiConfig(req.auth!.orgId), {
+        goal: String(goal),
+        platform: String(platform),
+      });
+      res.json(result);
+    }
+  );
+
+  app.get('/api/computer-use/recipes', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(listComputerUseRecipes(db, req.auth!.orgId));
+  });
+
+  app.post('/api/computer-use/recipes', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const { name, goalPattern, platform, steps } = req.body || {};
+    if (!name?.trim() || !goalPattern?.trim()) {
+      res.status(400).json({ error: 'name and goalPattern are required.' });
+      return;
+    }
+    const created = createComputerUseRecipe(db, req.auth!.orgId, {
+      name,
+      goalPattern,
+      platform,
+      steps: Array.isArray(steps) ? steps : [],
+      createdBy: req.auth!.name,
+    });
+    writeAudit(req.auth!.orgId, req.auth!.name, 'COMPUTER_USE_RECIPE_CREATED', created.name, 'Success');
+    res.status(201).json(created);
+  });
+
+  app.delete('/api/computer-use/recipes/:id', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    db.prepare('DELETE FROM computer_use_recipes WHERE id = ? AND organization_id = ?').run(
+      req.params.id,
+      req.auth!.orgId
+    );
+    res.json({ ok: true });
+  });
+
+  app.get('/api/org/roi-metrics', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const minutesPerTicket = req.query.minutes ? Number(req.query.minutes) : undefined;
+    const hourlyItCostUsd = req.query.hourlyRate ? Number(req.query.hourlyRate) : undefined;
+    res.json(computeOrgRoiMetrics(db, req.auth!.orgId, { minutesPerTicket, hourlyItCostUsd }));
+  });
+
+  app.post(
+    '/api/solutions/ingest-document',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      try {
+        const { title, content, tags } = req.body || {};
+        if (!content?.trim()) {
+          res.status(400).json({ error: 'Document content is required.' });
+          return;
+        }
+        const result = await ingestSopDocument(
+          db,
+          req.auth!.orgId,
+          getOrgApiKey(req.auth!.orgId),
+          { title: String(title || 'Uploaded IT SOP'), content: String(content), tags }
+        );
+        writeAudit(
+          req.auth!.orgId,
+          req.auth!.name,
+          'SOP_DOCUMENT_INGESTED',
+          `${result.documentTitle} (${result.chunksCreated} chunks)`,
+          'Success'
+        );
+        res.status(201).json(result);
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Document ingestion failed.' });
+      }
+    }
+  );
+
+  // --- Items 20-24: Email-to-Ticket, Custom SLAs, IT Assets, Lifecycle & Approvals ---
+
+  app.post('/api/inbound/email', async (req, res) => {
+    const secret = String(req.headers['x-fixdesk-webhook-secret'] || req.query.secret || '');
+    const org = secret
+      ? (db.prepare('SELECT * FROM organizations WHERE webhook_secret = ?').get(secret) as any)
+      : undefined;
+    if (!org) {
+      res.status(401).json({ error: 'Invalid inbound email webhook secret.' });
+      return;
+    }
+    const { fromEmail, from, fromName, subject, body, text } = req.body || {};
+    const sender = String(fromEmail || from || '').trim();
+    if (!sender) {
+      res.status(400).json({ error: 'fromEmail is required.' });
+      return;
+    }
+    const result = await ingestInboundEmail(db, org.id, getOrgAiConfig(org.id), {
+      fromEmail: sender,
+      fromName: fromName ? String(fromName) : undefined,
+      subject: String(subject || 'IT Support Request'),
+      body: String(body || text || ''),
+    });
+    res.status(201).json(result);
+  });
+
+  app.get('/api/org/sla-policies', requireAuth, (req, res) => {
+    res.json(getSlaPolicy(db, req.auth!.orgId));
+  });
+
+  app.put('/api/org/sla-policies', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const saved = saveSlaPolicy(db, req.auth!.orgId, req.body || {});
+    writeAudit(req.auth!.orgId, req.auth!.name, 'SLA_POLICY_UPDATED', `High=${saved.highMinutes}m`, 'Success');
+    res.json(saved);
+  });
+
+  app.get('/api/org/sla-alerts', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(listSlaBreachAlerts(db, req.auth!.orgId));
+  });
+
+  app.get('/api/assets', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(listOrgAssets(db, req.auth!.orgId));
+  });
+
+  app.post('/api/assets', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const {
+      assetType = 'hardware',
+      name,
+      serialOrKey,
+      assignedTo,
+      warrantyExpiry,
+      seatsTotal = 1,
+      seatsUsed = 1,
+      monthlyCostUsd = 0,
+    } = req.body || {};
+    if (!name?.trim()) {
+      res.status(400).json({ error: 'Asset name is required.' });
+      return;
+    }
+    const id = generateId('AST');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO it_assets (
+        id, organization_id, asset_type, name, serial_or_key, assigned_to,
+        warranty_expiry, seats_total, seats_used, monthly_cost_usd, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
+    ).run(
+      id,
+      req.auth!.orgId,
+      assetType === 'software' ? 'software' : 'hardware',
+      name.trim(),
+      serialOrKey || null,
+      assignedTo || null,
+      warrantyExpiry || null,
+      Math.max(1, Number(seatsTotal) || 1),
+      Math.max(0, Number(seatsUsed) || 0),
+      Math.max(0, Number(monthlyCostUsd) || 0),
+      now
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'IT_ASSET_ADDED', name.trim(), 'Success');
+    res.status(201).json({ id, ok: true });
+  });
+
+  app.delete('/api/assets/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    db.prepare('DELETE FROM it_assets WHERE id = ? AND organization_id = ?').run(
+      req.params.id,
+      req.auth!.orgId
+    );
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workflows/lifecycle', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const { type, employeeName, employeeEmail, department, deviceId } = req.body || {};
+    if ((type !== 'onboarding' && type !== 'offboarding') || !employeeName?.trim() || !employeeEmail?.trim()) {
+      res.status(400).json({ error: 'type (onboarding|offboarding), employeeName, and employeeEmail are required.' });
+      return;
+    }
+    const result = await runLifecycleWorkflow(db, req.auth!.orgId, req.auth!.name, {
+      type,
+      employeeName: String(employeeName).trim(),
+      employeeEmail: String(employeeEmail).trim().toLowerCase(),
+      department,
+      deviceId,
+    });
+    writeAudit(req.auth!.orgId, req.auth!.name, `LIFECYCLE_${type.toUpperCase()}`, employeeEmail, 'Success');
+    res.status(201).json(result);
+  });
+
+  app.get('/api/forms', requireAuth, (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM ticket_forms WHERE organization_id = ? ORDER BY created_at DESC')
+      .all(req.auth!.orgId) as any[];
+    res.json(
+      rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        category: r.category,
+        requiresApproval: Boolean(r.requires_approval),
+        approverEmail: r.approver_email || null,
+        fields: JSON.parse(r.fields_json || '[]'),
+      }))
+    );
+  });
+
+  app.post('/api/forms', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { name, description = '', category = 'Access Request', requiresApproval = true, approverEmail, fields = [] } =
+      req.body || {};
+    if (!name?.trim()) {
+      res.status(400).json({ error: 'Form name is required.' });
+      return;
+    }
+    const id = generateId('FRM');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO ticket_forms (id, organization_id, name, description, category, requires_approval, approver_email, fields_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      req.auth!.orgId,
+      name.trim(),
+      String(description),
+      String(category),
+      requiresApproval ? 1 : 0,
+      approverEmail || null,
+      JSON.stringify(Array.isArray(fields) ? fields : []),
+      now
+    );
+    res.status(201).json({ id, name: name.trim(), requiresApproval: Boolean(requiresApproval) });
+  });
+
+  app.post('/api/forms/:id/submit', requireAuth, (req, res) => {
+    const form = db
+      .prepare('SELECT * FROM ticket_forms WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!form) {
+      res.status(404).json({ error: 'Form not found' });
+      return;
+    }
+    const answers = req.body?.answers || {};
+    const now = new Date().toISOString();
+    const ticketId = generateId('TICK');
+    const desc = Object.entries(answers)
+      .map(([k, v]) => `- **${k}:** ${String(v)}`)
+      .join('\n') || form.description;
+    db.prepare(
+      `INSERT INTO tickets (
+        id, organization_id, reporter_id, reporter_name, title, description, category,
+        status, priority, sla_deadline, logs_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Medium', ?, '[]', ?, ?)`
+    ).run(
+      ticketId,
+      req.auth!.orgId,
+      req.auth!.sub,
+      req.auth!.name,
+      `${form.name} — ${req.auth!.name}`,
+      desc,
+      form.category,
+      form.requires_approval ? 'Needs Attention' : 'New',
+      computeCustomSlaDeadline(db, req.auth!.orgId, 'Medium'),
+      now,
+      now
+    );
+
+    let approvalId: string | null = null;
+    if (form.requires_approval) {
+      approvalId = generateId('APR');
+      db.prepare(
+        `INSERT INTO approval_requests (id, organization_id, ticket_id, form_id, requester_name, approver_email, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+      ).run(approvalId, req.auth!.orgId, ticketId, form.id, req.auth!.name, form.approver_email || null, now);
+    }
+    res.status(201).json({ ticketId, approvalId, requiresApproval: Boolean(form.requires_approval) });
+  });
+
+  app.get('/api/approvals', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM approval_requests WHERE organization_id = ? ORDER BY created_at DESC LIMIT 50')
+      .all(req.auth!.orgId) as any[];
+    res.json(rows);
+  });
+
+  app.post('/api/approvals/:id/decide', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const row = db
+      .prepare('SELECT * FROM approval_requests WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.auth!.orgId) as any;
+    if (!row) {
+      res.status(404).json({ error: 'Approval request not found' });
+      return;
+    }
+    const decision = req.body?.approved ? 'approved' : 'rejected';
+    const note = String(req.body?.note || '').trim();
+    const now = new Date().toISOString();
+    db.prepare(
+      'UPDATE approval_requests SET status = ?, decision_by = ?, decision_note = ?, decided_at = ? WHERE id = ?'
+    ).run(decision, req.auth!.name, note || null, now, row.id);
+    db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(
+      decision === 'approved' ? 'In Progress' : 'Resolved',
+      now,
+      row.ticket_id
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, `APPROVAL_${decision.toUpperCase()}`, row.ticket_id, 'Success', note || undefined);
+    res.json({ ok: true, status: decision, ticketId: row.ticket_id });
+  });
+
+  // --- Items 26-29: MSP Multi-Client Console, Self-Serve Checkout, DB Status & SOC 2 Controls ---
+
+  app.get('/api/msp/clients', requireAuth, requireRoles('org_admin'), (req, res) => {
+    res.json(listMspClientsWithRollup(db, req.auth!.orgId));
+  });
+
+  app.post('/api/msp/clients', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { clientName, brandName, monthlyRetainerUsd } = req.body || {};
+    if (!clientName?.trim()) {
+      res.status(400).json({ error: 'clientName is required.' });
+      return;
+    }
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.auth!.sub) as any;
+    const created = createMspClientOrg(
+      db,
+      req.auth!.orgId,
+      { id: userRow.id, email: userRow.email, name: userRow.name, passwordHash: userRow.password_hash },
+      { clientName, brandName, monthlyRetainerUsd }
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'MSP_CLIENT_PROVISIONED', created.name, 'Success');
+    res.status(201).json(created);
+  });
+
+  app.post('/api/msp/switch/:clientOrgId', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const link = db
+      .prepare('SELECT * FROM msp_client_links WHERE parent_org_id = ? AND client_org_id = ?')
+      .get(req.auth!.orgId, req.params.clientOrgId) as any;
+    if (!link) {
+      res.status(403).json({ error: 'Client organization is not linked to this MSP parent.' });
+      return;
+    }
+    const targetOrg = db
+      .prepare('SELECT * FROM organizations WHERE id = ?')
+      .get(req.params.clientOrgId) as any;
+    const token = signJwt({
+      sub: req.auth!.sub,
+      orgId: targetOrg.id,
+      role: 'org_admin',
+      email: req.auth!.email,
+      name: req.auth!.name,
+      ver: req.auth!.ver,
+    });
+    res.json({
+      token,
+      user: { id: req.auth!.sub, email: req.auth!.email, name: req.auth!.name, avatar: makeAvatar(req.auth!.name), role: 'org_admin' },
+      organization: serializeOrg(targetOrg, true),
+    });
+  });
+
+  app.post('/api/billing/checkout', async (req, res) => {
+    const { provider = 'paystack', planId = 'smb_perpetual', email, organizationId, organizationName, callbackUrl } =
+      req.body || {};
+    if (!email?.trim()) {
+      res.status(400).json({ error: 'Buyer email is required for license key delivery.' });
+      return;
+    }
+    const checkout = await createSelfServeCheckout({
+      provider: provider === 'lemonsqueezy' || provider === 'stripe' ? provider : 'paystack',
+      planId,
+      email: String(email).trim(),
+      organizationId,
+      organizationName,
+      callbackUrl,
+    });
+    res.json(checkout);
+  });
+
+  app.get('/api/admin/db-status', requireAuth, requireRoles('org_admin'), (_req, res) => {
+    res.json(getDatabaseAdapterStatus(dbPath));
+  });
+
+  // Item #29: SOC 2 Controls (RFC 6238 TOTP 2FA, Session Revocation, IP Allowlist, Hash-Chained Audit Verify)
+  app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
+    const secret = generateTotpSecret();
+    db.prepare('UPDATE users SET totp_secret_enc = ?, totp_enabled = 0 WHERE id = ?').run(
+      encryptSecret(secret),
+      req.auth!.sub
+    );
+    res.json({
+      secret,
+      otpauthUri: buildOtpAuthUri(req.auth!.email, secret),
+    });
+  });
+
+  app.post('/api/auth/2fa/verify', requireAuth, (req, res) => {
+    const code = String(req.body?.code || '');
+    const row = db
+      .prepare('SELECT totp_secret_enc FROM users WHERE id = ?')
+      .get(req.auth!.sub) as { totp_secret_enc?: string } | undefined;
+    const secret = row?.totp_secret_enc ? decryptSecret(row.totp_secret_enc) : null;
+    if (!secret || !verifyTotpCode(secret, code)) {
+      res.status(400).json({ error: 'Invalid 6-digit TOTP authenticator code.' });
+      return;
+    }
+    db.prepare('UPDATE users SET totp_enabled = 1 WHERE id = ?').run(req.auth!.sub);
+    writeAudit(req.auth!.orgId, req.auth!.name, 'TOTP_2FA_ENABLED', req.auth!.email, 'Success');
+    res.json({ ok: true, totpEnabled: true });
+  });
+
+  app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
+    db.prepare('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL WHERE id = ?').run(req.auth!.sub);
+    writeAudit(req.auth!.orgId, req.auth!.name, 'TOTP_2FA_DISABLED', req.auth!.email, 'Success');
+    res.json({ ok: true, totpEnabled: false });
+  });
+
+  app.post('/api/auth/revoke-sessions', requireAuth, (req, res) => {
+    db.prepare('UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?').run(
+      req.auth!.sub
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'ALL_SESSIONS_REVOKED', req.auth!.email, 'Success');
+    res.json({ ok: true, message: 'All active sessions revoked. Sign in again to obtain a fresh token.' });
+  });
+
+  app.get('/api/org/security-controls', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const org = db
+      .prepare('SELECT ip_allowlist_json, brand_name, brand_logo_url FROM organizations WHERE id = ?')
+      .get(req.auth!.orgId) as any;
+    const user = db.prepare('SELECT totp_enabled FROM users WHERE id = ?').get(req.auth!.sub) as any;
+    res.json({
+      ipAllowlist: JSON.parse(org?.ip_allowlist_json || '[]'),
+      brandName: org?.brand_name || '',
+      brandLogoUrl: org?.brand_logo_url || '',
+      totpEnabled: Boolean(user?.totp_enabled),
+      auditChain: verifyAuditHashChain(db, req.auth!.orgId),
+    });
+  });
+
+  app.put('/api/org/security-controls', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { ipAllowlist, brandName, brandLogoUrl } = req.body || {};
+    const cleanList = Array.isArray(ipAllowlist)
+      ? ipAllowlist.map((ip) => String(ip).trim()).filter(Boolean)
+      : undefined;
+    const cur = db
+      .prepare('SELECT ip_allowlist_json, brand_name, brand_logo_url FROM organizations WHERE id = ?')
+      .get(req.auth!.orgId) as any;
+    db.prepare(
+      'UPDATE organizations SET ip_allowlist_json = ?, brand_name = ?, brand_logo_url = ? WHERE id = ?'
+    ).run(
+      cleanList !== undefined ? JSON.stringify(cleanList) : cur?.ip_allowlist_json || '[]',
+      brandName !== undefined ? String(brandName).trim() || null : cur?.brand_name || null,
+      brandLogoUrl !== undefined ? String(brandLogoUrl).trim() || null : cur?.brand_logo_url || null,
+      req.auth!.orgId
+    );
+    writeAudit(req.auth!.orgId, req.auth!.name, 'SECURITY_CONTROLS_UPDATED', 'Org Policy', 'Success');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/audit-logs/verify-chain', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(verifyAuditHashChain(db, req.auth!.orgId));
   });
 
   // --- Centralized Multi-Provider AI Gateway ---

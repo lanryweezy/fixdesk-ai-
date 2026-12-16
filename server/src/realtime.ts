@@ -17,6 +17,11 @@ interface ConnectedClient {
 export class RealtimeHub {
   private wss: WebSocketServer;
   private clients = new Set<ConnectedClient>();
+  // Item #25: Technician collision detection & live ticket presence
+  private ticketViewers = new Map<
+    string,
+    Map<string, { userId: string; userName: string; role: string; orgId: string; since: string }>
+  >();
 
   constructor(server: HttpServer, private db: DatabaseSync) {
     this.wss = new WebSocketServer({ server, path: '/ws' });
@@ -75,7 +80,24 @@ export class RealtimeHub {
     ws.on('message', (raw) => this.handleMessage(activeClient, String(raw)));
     ws.on('close', () => {
       this.clients.delete(activeClient);
+      if (activeClient.userId) {
+        this.clearUserPresence(activeClient.orgId, activeClient.userId);
+      }
     });
+  }
+
+  private clearUserPresence(orgId: string, userId: string) {
+    for (const [ticketId, viewers] of this.ticketViewers.entries()) {
+      if (viewers.delete(userId)) {
+        this.broadcastToOrg(
+          orgId,
+          'presence:ticket_viewers',
+          { ticketId, viewers: Array.from(viewers.values()) },
+          ['technician', 'org_admin']
+        );
+        if (viewers.size === 0) this.ticketViewers.delete(ticketId);
+      }
+    }
   }
 
   private send(ws: WebSocket, event: string, payload: unknown) {
@@ -215,6 +237,40 @@ export class RealtimeHub {
         } else {
           this.broadcastToOrg(sender.orgId, 'pty:output', outPayload, ['technician', 'org_admin']);
         }
+        return;
+      }
+
+      // Item #25: Live Technician Presence / Collision Detection
+      if (
+        (msg.event === 'presence:ticket_enter' || msg.event === 'presence:ticket_leave') &&
+        sender.kind === 'user' &&
+        sender.userId &&
+        sender.role !== 'end_user'
+      ) {
+        const ticketId = String(msg.payload?.ticketId || '');
+        if (!ticketId) return;
+        let viewers = this.ticketViewers.get(ticketId);
+        if (!viewers) {
+          viewers = new Map();
+          this.ticketViewers.set(ticketId, viewers);
+        }
+        if (msg.event === 'presence:ticket_enter') {
+          viewers.set(sender.userId, {
+            userId: sender.userId,
+            userName: sender.userName || 'IT Engineer',
+            role: sender.role || 'technician',
+            orgId: sender.orgId,
+            since: new Date().toISOString(),
+          });
+        } else {
+          viewers.delete(sender.userId);
+        }
+        this.broadcastToOrg(
+          sender.orgId,
+          'presence:ticket_viewers',
+          { ticketId, viewers: Array.from(viewers.values()) },
+          ['technician', 'org_admin']
+        );
       }
     } catch {
       // Ignore malformed client frames
