@@ -1,12 +1,25 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Peer from 'simple-peer';
 import { useToast } from '../services/ToastContext';
 import { SpinnerIcon } from './icons/Icons';
 import { Card } from './common/Card';
 import { getActiveApiClient } from '../services/apiClientRef';
+import {
+  applyAdaptiveBitrate,
+  ChunkedFileReceiver,
+  formatBytes,
+  sendFileInChunks,
+  type FileTransferProgress,
+} from '../services/p2pTransfer';
 
 interface StartRemoteSessionProps {
   ticketId?: string;
+}
+
+interface DisplayMeta {
+  id: string;
+  name: string;
+  bounds?: { x: number; y: number; width: number; height: number };
 }
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -17,41 +30,306 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
   const [answer, setAnswer] = useState('');
   const [isConnected, setIsConnected] = useState(false);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
-  const [screenSources, setScreenSources] = useState<Array<{ id: string; name: string }>>([]);
+  const [screenSources, setScreenSources] = useState<DisplayMeta[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
-  const [receivedFiles, setReceivedFiles] = useState<Array<{ name: string; dataUrl: string }>>([]);
+  const [unattendedArmed, setUnattendedArmed] = useState(false);
+  const [curtainActive, setCurtainActive] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [transfers, setTransfers] = useState<FileTransferProgress[]>([]);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{ from: 'me' | 'tech'; text: string; at: string }>
+  >([]);
+  const [chatDraft, setChatDraft] = useState('');
   const [driverStatus, setDriverStatus] = useState<{
     name: string;
     available: boolean;
     armed: boolean;
     platform: string;
   }>({ name: 'loading', available: false, armed: false, platform: 'unknown' });
+
   const peerRef = useRef<Peer.Instance | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const receiverRef = useRef<ChunkedFileReceiver>(new ChunkedFileReceiver());
+  const activeDisplayBoundsRef = useRef<
+    { x: number; y: number; width: number; height: number } | undefined
+  >(undefined);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
 
+  const upsertTransfer = useCallback((p: FileTransferProgress) => {
+    setTransfers((prev) => {
+      const exists = prev.some((t) => t.transferId === p.transferId);
+      if (exists) return prev.map((t) => (t.transferId === p.transferId ? p : t));
+      return [p, ...prev];
+    });
+  }, []);
+
+  const captureSourceStream = useCallback(async (sourceId?: string): Promise<MediaStream> => {
+    if (window.electronAPI?.getScreenSources) {
+      const sources = await window.electronAPI.getScreenSources({ types: ['screen', 'window'] });
+      const chosen =
+        sources.find((s) => s.id === sourceId) ||
+        sources.find((s) => s.id.startsWith('screen:')) ||
+        sources[0];
+      if (chosen) {
+        return navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: chosen.id,
+            },
+          } as any,
+        });
+      }
+    }
+    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  }, []);
+
   useEffect(() => {
     window.electronAPI?.getInputDriverStatus?.().then(setDriverStatus).catch(() => {});
-    window.electronAPI
-      ?.getScreenSources?.({ types: ['screen', 'window'] })
-      .then((sources) => {
-        setScreenSources(sources || []);
-        const primary = sources?.find((s) => s.id.startsWith('screen:')) || sources?.[0];
-        if (primary) setSelectedSourceId(primary.id);
-      })
-      .catch(() => {});
+    Promise.all([
+      window.electronAPI?.getScreenSources?.({ types: ['screen', 'window'] }).catch(() => []) ??
+        Promise.resolve([]),
+      window.electronAPI?.getDisplays?.().catch(() => []) ?? Promise.resolve([]),
+    ]).then(([sources, displays]) => {
+      const screenOnly = (sources || []).filter((s) => s.id.startsWith('screen:'));
+      const enriched: DisplayMeta[] = (sources || []).map((src) => {
+        const sIdx = screenOnly.findIndex((s) => s.id === src.id);
+        const matchDisplay = sIdx >= 0 ? (displays || [])[sIdx] : undefined;
+        return { id: src.id, name: matchDisplay?.label || src.name, bounds: matchDisplay?.bounds };
+      });
+      setScreenSources(enriched);
+      const primary = enriched.find((s) => s.id.startsWith('screen:')) || enriched[0];
+      if (primary) {
+        setSelectedSourceId(primary.id);
+        activeDisplayBoundsRef.current = primary.bounds;
+      }
+    });
+
     const offKill = window.electronAPI?.onRemoteKillSwitch?.(() => {
       setDriverStatus((prev) => ({ ...prev, armed: false }));
-      addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote input control disabled.', 'info');
+      setCurtainActive(false);
+      addToast('Kill switch triggered (Ctrl+Shift+Esc): Remote input and privacy curtain disabled.', 'info');
     });
     return () => {
       if (typeof offKill === 'function') offKill();
       void window.electronAPI?.setRemoteControlArmed?.(false);
+      void window.electronAPI?.setPrivacyCurtain?.(false);
     };
   }, [addToast]);
+
+  const handleStopSession = useCallback(() => {
+    void window.electronAPI?.setRemoteControlArmed?.(false).then(setDriverStatus);
+    void window.electronAPI?.setPrivacyCurtain?.(false);
+    setCurtainActive(false);
+    apiClient?.sendRealtime('remote:end', {});
+    peerRef.current?.destroy();
+    peerRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+    audioStreamRef.current = null;
+    setVoiceActive(false);
+    setIsConnected(false);
+    setOffer('');
+    setAnswer('');
+  }, [apiClient]);
+
+  const handleGenerateOffer = useCallback(
+    async (opts?: { autoArm?: boolean; sourceId?: string }) => {
+      try {
+        const targetSource = opts?.sourceId || selectedSourceId;
+        const stream = await captureSourceStream(targetSource);
+        streamRef.current = stream;
+
+        if (opts?.autoArm && window.electronAPI?.setRemoteControlArmed) {
+          const armedStatus = await window.electronAPI.setRemoteControlArmed(true);
+          setDriverStatus(armedStatus);
+        }
+
+        const peer = new Peer({
+          initiator: true,
+          trickle: false,
+          stream,
+          config: { iceServers },
+        });
+
+        peer.on('signal', async (data) => {
+          const offerStr = JSON.stringify(data);
+          setOffer(offerStr);
+          if (apiClient) {
+            apiClient.sendRealtime('remote:signal', { ticketId, signal: data });
+            addToast(
+              opts?.autoArm
+                ? 'Unattended session offer sent automatically'
+                : 'Screen share offer sent to IT support',
+              'success'
+            );
+          } else if (ticketId) {
+            await window.electronAPI.upsertRemoteSession({
+              ticketId,
+              offer: offerStr,
+              updatedAt: new Date().toISOString(),
+            });
+            addToast('Offer saved for local session', 'success');
+          }
+        });
+
+        peer.on('stream', (remoteStream) => {
+          if (remoteAudioRef.current) {
+            remoteAudioRef.current.srcObject = remoteStream;
+          }
+        });
+
+        peer.on('connect', () => {
+          setIsConnected(true);
+          addToast('IT Technician connected to your screen', 'success');
+          // Send display list so technician can switch monitors mid-session
+          const displaysPayload = screenSources.filter((s) => s.id.startsWith('screen:'));
+          if (displaysPayload.length > 0) {
+            peer.send(
+              JSON.stringify({
+                channel: 'displays-list',
+                payload: {
+                  activeId: targetSource || displaysPayload[0]?.id,
+                  displays: displaysPayload,
+                },
+              })
+            );
+          }
+        });
+
+        peer.on('data', async (raw) => {
+          try {
+            const command = JSON.parse(String(raw));
+
+            if (receiverRef.current.handleMessage(command, upsertTransfer)) {
+              return;
+            }
+
+            if (command.channel === 'clipboard-sync' && typeof command.payload?.text === 'string') {
+              navigator.clipboard?.writeText(command.payload.text).catch(() => {});
+              addToast('Technician synced clipboard text', 'info');
+              return;
+            }
+
+            if (command.channel === 'file-transfer' && command.payload?.name && command.payload?.dataUrl) {
+              upsertTransfer({
+                transferId: `LEGACY-${Date.now()}`,
+                name: command.payload.name,
+                size: command.payload.size || 0,
+                direction: 'download',
+                transferredBytes: command.payload.size || 0,
+                percent: 100,
+                status: 'completed',
+                downloadUrl: command.payload.dataUrl,
+              });
+              addToast(`Technician sent file: ${command.payload.name}`, 'success');
+              return;
+            }
+
+            if (command.channel === 'session-chat' && typeof command.payload?.text === 'string') {
+              setChatMessages((prev) => [
+                ...prev,
+                { from: 'tech', text: command.payload.text, at: new Date().toLocaleTimeString() },
+              ]);
+              return;
+            }
+
+            if (command.channel === 'privacy-curtain') {
+              const enabled = Boolean(command.payload?.enabled);
+              setCurtainActive(enabled);
+              await window.electronAPI?.setPrivacyCurtain?.(enabled);
+              return;
+            }
+
+            if (command.channel === 'switch-display' && command.payload?.sourceId) {
+              const nextSrcId = String(command.payload.sourceId);
+              const matched = screenSources.find((s) => s.id === nextSrcId);
+              activeDisplayBoundsRef.current = matched?.bounds;
+              setSelectedSourceId(nextSrcId);
+              const nextStream = await captureSourceStream(nextSrcId);
+              const nextTrack = nextStream.getVideoTracks()[0];
+              const oldTrack = streamRef.current?.getVideoTracks()[0];
+              if (nextTrack && oldTrack && peerRef.current) {
+                peerRef.current.replaceTrack(oldTrack, nextTrack, streamRef.current!);
+                oldTrack.stop();
+                streamRef.current = nextStream;
+                addToast(`Switched shared monitor to ${matched?.name || nextSrcId}`, 'info');
+              }
+              return;
+            }
+
+            if (command.channel === 'bitrate-adapt') {
+              const pc = (peerRef.current as any)?._pc as RTCPeerConnection | undefined;
+              await applyAdaptiveBitrate(pc, {
+                maxBitrateKbps: Number(command.payload?.maxBitrateKbps || 2000),
+                maxFramerate: Number(command.payload?.maxFramerate || 30),
+                losslessTextMode: Boolean(command.payload?.losslessTextMode),
+              });
+              return;
+            }
+
+            if (command.channel === 'quality-preset') {
+              const track = streamRef.current?.getVideoTracks()?.[0];
+              if (track?.applyConstraints) {
+                const p = command.payload?.preset;
+                const constraints =
+                  p === 'low'
+                    ? { width: { max: 854 }, height: { max: 480 }, frameRate: { max: 15 } }
+                    : p === 'hd'
+                    ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 60 } }
+                    : { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } };
+                void track.applyConstraints(constraints).catch(() => {});
+              }
+              return;
+            }
+
+            // Inject active monitor virtual desktop bounds into mouse actions for multi-monitor accuracy
+            const enrichedPayload =
+              command.channel === 'robot-input-action' && activeDisplayBoundsRef.current
+                ? { ...command.payload, displayBounds: activeDisplayBoundsRef.current }
+                : command.payload;
+
+            window.electronAPI?.send(command.channel, enrichedPayload);
+          } catch {
+            // Ignore malformed control payload
+          }
+        });
+
+        peer.on('close', () => {
+          handleStopSession();
+        });
+
+        peer.on('error', (err) => {
+          console.error('Peer connection error:', err);
+          addToast(`Connection error: ${err.message}`, 'error');
+          handleStopSession();
+        });
+
+        peerRef.current = peer;
+      } catch (error) {
+        console.error('Error generating offer:', error);
+        addToast(`Could not start remote session: ${(error as Error).message}`, 'error');
+      }
+    },
+    [
+      selectedSourceId,
+      captureSourceStream,
+      iceServers,
+      apiClient,
+      ticketId,
+      screenSources,
+      upsertTransfer,
+      handleStopSession,
+      addToast,
+    ]
+  );
 
   useEffect(() => {
     if (!apiClient) return;
@@ -70,15 +348,22 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
       }
     });
 
+    const offUnattended = apiClient.on('remote:unattended_connect', (payload) => {
+      if (!unattendedArmed || isConnected) return;
+      addToast(`Unattended access requested by ${payload.technicianName || 'IT Support'} — connecting...`, 'info');
+      void handleGenerateOffer({ autoArm: true });
+    });
+
     const offEnd = apiClient.on('remote:end', () => {
       handleStopSession();
     });
 
     return () => {
       offSignal();
+      offUnattended();
       offEnd();
     };
-  }, [apiClient, ticketId]);
+  }, [apiClient, ticketId, unattendedArmed, isConnected, handleGenerateOffer, handleStopSession, addToast]);
 
   useEffect(() => {
     if (isCloudMode || !ticketId || !offer || isConnected) return;
@@ -92,18 +377,6 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     return () => clearInterval(interval);
   }, [isCloudMode, ticketId, offer, isConnected, answer]);
 
-  const handleStopSession = () => {
-    void window.electronAPI?.setRemoteControlArmed?.(false).then(setDriverStatus);
-    apiClient?.sendRealtime('remote:end', {});
-    peerRef.current?.destroy();
-    peerRef.current = null;
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    setIsConnected(false);
-    setOffer('');
-    setAnswer('');
-  };
-
   const handleToggleRemoteControl = async () => {
     if (!window.electronAPI?.setRemoteControlArmed) return;
     const next = await window.electronAPI.setRemoteControlArmed(!driverStatus.armed);
@@ -116,116 +389,39 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
     );
   };
 
-  const handleGenerateOffer = async () => {
-    try {
-      let stream: MediaStream;
-      if (window.electronAPI?.getScreenSources) {
-        const sources =
-          screenSources.length > 0
-            ? screenSources
-            : await window.electronAPI.getScreenSources({ types: ['screen', 'window'] });
-        const chosen =
-          sources.find((s) => s.id === selectedSourceId) ||
-          sources.find((s) => s.id.startsWith('screen:')) ||
-          sources[0];
-        if (chosen) {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
-              mandatory: {
-                chromeMediaSource: 'desktop',
-                chromeMediaSourceId: chosen.id,
-              },
-            } as any,
-          });
-        } else {
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-        }
-      } else {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      }
-
-      streamRef.current = stream;
-
-      const peer = new Peer({
-        initiator: true,
-        trickle: false,
-        stream,
-        config: { iceServers },
+  const handleToggleVoice = async () => {
+    if (!peerRef.current) return;
+    if (voiceActive) {
+      audioStreamRef.current?.getTracks().forEach((t) => {
+        t.enabled = false;
+        t.stop();
       });
-
-      peer.on('signal', async (data) => {
-        const offerStr = JSON.stringify(data);
-        setOffer(offerStr);
-        if (apiClient) {
-          apiClient.sendRealtime('remote:signal', { ticketId, signal: data });
-          addToast('Screen share offer sent to IT support', 'success');
-        } else if (ticketId) {
-          await window.electronAPI.upsertRemoteSession({
-            ticketId,
-            offer: offerStr,
-            updatedAt: new Date().toISOString(),
-          });
-          addToast('Offer saved for local session', 'success');
-        }
-      });
-
-      peer.on('connect', () => {
-        setIsConnected(true);
-        addToast('IT Technician connected to your screen', 'success');
-      });
-
-      peer.on('data', (data) => {
-        try {
-          const command = JSON.parse(String(data));
-          if (command.channel === 'clipboard-sync' && typeof command.payload?.text === 'string') {
-            navigator.clipboard?.writeText(command.payload.text).catch(() => {});
-            addToast('Technician synced clipboard text', 'info');
-            return;
-          }
-          if (command.channel === 'file-transfer' && command.payload?.name && command.payload?.dataUrl) {
-            setReceivedFiles((prev) => [
-              { name: command.payload.name, dataUrl: command.payload.dataUrl },
-              ...prev,
-            ]);
-            addToast(`Technician sent file: ${command.payload.name}`, 'success');
-            return;
-          }
-          if (command.channel === 'quality-preset') {
-            const track = streamRef.current?.getVideoTracks()?.[0];
-            if (track?.applyConstraints) {
-              const p = command.payload?.preset;
-              const constraints =
-                p === 'low'
-                  ? { width: { max: 854 }, height: { max: 480 }, frameRate: { max: 15 } }
-                  : p === 'hd'
-                  ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 60 } }
-                  : { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } };
-              void track.applyConstraints(constraints).catch(() => {});
-            }
-            return;
-          }
-          window.electronAPI?.send(command.channel, command.payload);
-        } catch {
-          // Ignore malformed control payload
-        }
-      });
-
-      peer.on('close', () => {
-        handleStopSession();
-      });
-
-      peer.on('error', (err) => {
-        console.error('Peer connection error:', err);
-        addToast(`Connection error: ${err.message}`, 'error');
-        handleStopSession();
-      });
-
-      peerRef.current = peer;
-    } catch (error) {
-      console.error('Error generating offer:', error);
-      addToast(`Could not start remote session: ${(error as Error).message}`, 'error');
+      audioStreamRef.current = null;
+      setVoiceActive(false);
+      addToast('Voice call muted', 'info');
+      return;
     }
+    try {
+      const audio = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      audioStreamRef.current = audio;
+      const track = audio.getAudioTracks()[0];
+      if (track && streamRef.current) {
+        peerRef.current.addTrack(track, streamRef.current);
+      }
+      setVoiceActive(true);
+      addToast('Live voice audio connected', 'success');
+    } catch {
+      addToast('Microphone permission denied', 'error');
+    }
+  };
+
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatDraft.trim() || !peerRef.current) return;
+    const text = chatDraft.trim();
+    peerRef.current.send(JSON.stringify({ channel: 'session-chat', payload: { text } }));
+    setChatMessages((prev) => [...prev, { from: 'me', text, at: new Date().toLocaleTimeString() }]);
+    setChatDraft('');
   };
 
   const handleConnect = (answerStr?: string) => {
@@ -242,6 +438,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
 
   return (
     <div className="max-w-3xl mx-auto space-y-5">
+      <audio ref={remoteAudioRef} autoPlay className="hidden" />
       <div className="pb-4 border-b border-[#E6E5E0] dark:border-[#26262B]">
         <div className="flex items-center gap-2.5">
           <h1 className="text-xl font-semibold tracking-tight text-[#111113] dark:text-[#F4F4F5]">
@@ -255,7 +452,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
         </div>
         <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-1">
           {isCloudMode
-            ? 'Encrypted WebRTC stream signaled through your FixDesk server. Control stays view-only until you arm it.'
+            ? 'Encrypted WebRTC stream signaled through your FixDesk server. Supports multi-monitor switching, 2 GB chunked file transfer, voice call, and privacy curtain.'
             : 'Standalone mode: copy and exchange the WebRTC handshake strings manually.'}
         </p>
       </div>
@@ -265,11 +462,15 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
           {screenSources.length > 1 && (
             <div>
               <label className="block text-[11px] font-mono uppercase tracking-wider text-[#71717A] mb-1.5">
-                Display or Window
+                Initial Display or Window ({screenSources.filter((s) => s.id.startsWith('screen:')).length} monitors detected)
               </label>
               <select
                 value={selectedSourceId}
-                onChange={(e) => setSelectedSourceId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedSourceId(e.target.value);
+                  const m = screenSources.find((s) => s.id === e.target.value);
+                  activeDisplayBoundsRef.current = m?.bounds;
+                }}
                 disabled={Boolean(offer)}
                 className="w-full max-w-sm px-3 py-1.5 bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#111113] dark:text-[#F4F4F5] outline-none"
               >
@@ -280,6 +481,25 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
                 ))}
               </select>
             </div>
+          )}
+
+          {isCloudMode && (
+            <label className="flex items-start gap-2.5 p-3 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={unattendedArmed}
+                onChange={(e) => setUnattendedArmed(e.target.checked)}
+                className="mt-0.5 accent-[#111113]"
+              />
+              <div>
+                <div className="text-xs font-medium text-[#111113] dark:text-[#F4F4F5]">
+                  Standby for Unattended IT Access
+                </div>
+                <div className="text-[11px] text-[#71717A] mt-0.5">
+                  Allows authenticated organization technicians to connect automatically without a click when this workstation is unattended. Press Ctrl+Shift+Esc anytime to revoke.
+                </div>
+              </div>
+            </label>
           )}
 
           <div className="flex items-center gap-3">
@@ -352,20 +572,33 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
               <span className="mt-1.5 w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5]">
-                  Screen Share Active
+                  Screen Share Active {curtainActive ? '· Privacy Curtain ON' : ''}
                 </h2>
                 <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
                   Press <code className="font-mono">Ctrl+Shift+Esc</code> or click Stop anytime to end the session.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleStopSession}
-              className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded-md shrink-0 self-start sm:self-center"
-            >
-              Stop Sharing
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleToggleVoice()}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium border ${
+                  voiceActive
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+                }`}
+              >
+                {voiceActive ? 'Mute Voice' : 'Join Voice'}
+              </button>
+              <button
+                type="button"
+                onClick={handleStopSession}
+                className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded-md"
+              >
+                Stop Sharing
+              </button>
+            </div>
           </div>
 
           <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -394,26 +627,26 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
             </button>
           </div>
 
-          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-3">
+          {/* Chunked 2 GB File Transfer & Clipboard */}
+          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-3">
             <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
                 className="hidden"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file || !peerRef.current) return;
-                  const reader = new FileReader();
-                  reader.onloadend = () => {
-                    peerRef.current?.send(
-                      JSON.stringify({
-                        channel: 'file-transfer',
-                        payload: { name: file.name, dataUrl: String(reader.result || '') },
-                      })
+                  try {
+                    await sendFileInChunks(
+                      file,
+                      (msg) => peerRef.current?.send(JSON.stringify(msg)),
+                      upsertTransfer
                     );
-                    addToast(`Sent ${file.name} to technician`, 'success');
-                  };
-                  reader.readAsDataURL(file);
+                    addToast(`Sent ${file.name} (${formatBytes(file.size)})`, 'success');
+                  } catch (err) {
+                    addToast((err as Error).message, 'error');
+                  }
                   e.target.value = '';
                 }}
               />
@@ -422,7 +655,7 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1F1F24]"
               >
-                Send file
+                Send file (up to 2 GB)
               </button>
               <button
                 type="button"
@@ -444,21 +677,67 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
               </button>
             </div>
 
-            {receivedFiles.length > 0 && (
-              <div className="flex items-center gap-2 flex-wrap text-xs">
-                <span className="text-[#71717A]">From IT:</span>
-                {receivedFiles.map((f, i) => (
-                  <a
-                    key={i}
-                    href={f.dataUrl}
-                    download={f.name}
-                    className="underline text-[#111113] dark:text-white font-medium"
+            {transfers.length > 0 && (
+              <div className="space-y-1.5">
+                {transfers.slice(0, 5).map((t) => (
+                  <div
+                    key={t.transferId}
+                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B]"
                   >
-                    {f.name}
-                  </a>
+                    <span className="truncate font-mono">
+                      [{t.direction === 'upload' ? 'UP' : 'DOWN'}] {t.name} ({formatBytes(t.size)})
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-[11px] text-[#71717A]">{t.percent}%</span>
+                      {t.downloadUrl && (
+                        <a
+                          href={t.downloadUrl}
+                          download={t.name}
+                          className="underline text-[#111113] dark:text-white font-medium"
+                        >
+                          Save
+                        </a>
+                      )}
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Built-in Session Chat */}
+          <div className="pt-4 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              Session Chat With Technician
+            </div>
+            {chatMessages.length > 0 && (
+              <div className="max-h-32 overflow-y-auto space-y-1.5 p-2.5 rounded bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B]">
+                {chatMessages.map((m, idx) => (
+                  <div key={idx} className="text-xs">
+                    <span className="font-mono text-[10px] text-[#71717A] mr-1.5">
+                      {m.from === 'me' ? 'You' : 'IT'} ({m.at}):
+                    </span>
+                    <span className="text-[#111113] dark:text-[#F4F4F5]">{m.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <form onSubmit={handleSendChat} className="flex gap-2">
+              <input
+                type="text"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder="Message IT technician..."
+                className="flex-1 px-2.5 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!chatDraft.trim()}
+                className="px-3 py-1.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium disabled:opacity-40"
+              >
+                Send
+              </button>
+            </form>
           </div>
         </Card>
       )}

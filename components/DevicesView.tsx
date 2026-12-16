@@ -41,6 +41,45 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [isQueuing, setIsQueuing] = useState(false);
   const [showInstallCmd, setShowInstallCmd] = useState(false);
 
+  // Enterprise RMM tabs: Overview/Playbooks, Live Terminal, Patch Management
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'terminal' | 'patches'>('overview');
+  const [terminalLines, setTerminalLines] = useState<Array<{ kind: 'in' | 'out' | 'err'; text: string }>>([]);
+  const [terminalInput, setTerminalInput] = useState('');
+  const [terminalHistory, setTerminalHistory] = useState<string[]>([]);
+  const [historyCursor, setHistoryCursor] = useState(-1);
+  const [devicePatches, setDevicePatches] = useState<
+    Array<{
+      id: string;
+      packageId: string;
+      name: string;
+      currentVersion: string;
+      availableVersion: string;
+      severity: 'critical' | 'important' | 'moderate' | 'low';
+      source: string;
+      status: string;
+    }>
+  >([]);
+  const [patchSummary, setPatchSummary] = useState<{
+    totalDevices: number;
+    compliancePercent: number;
+    totalPendingPatches: number;
+    criticalCount: number;
+  } | null>(null);
+  const [patchSchedules, setPatchSchedules] = useState<
+    Array<{
+      id: string;
+      name: string;
+      deviceGroup: string;
+      dayOfWeek: string;
+      windowStartUtc: string;
+      autoApproveSeverity: string;
+      rebootPolicy: string;
+    }>
+  >([]);
+  const [newSchedName, setNewSchedName] = useState('');
+  const [newSchedDay, setNewSchedDay] = useState('Sunday');
+  const [newSchedTime, setNewSchedTime] = useState('02:00');
+
   const loadDevices = useCallback(async () => {
     if (!apiClient) {
       setIsLoading(false);
@@ -78,6 +117,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     void loadDevices();
     if (!apiClient) return;
     apiClient.listPlaybooks().then(setPlaybooks).catch(() => {});
+    apiClient.getFleetPatchSummary().then(setPatchSummary).catch(() => {});
+    apiClient.listPatchSchedules().then(setPatchSchedules).catch(() => {});
     const offHeartbeat = apiClient.on('device:heartbeat', (hb) => {
       setDevices((prev) =>
         prev.map((d) =>
@@ -96,21 +137,128 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     });
     const offResult = apiClient.on('device:command_result', (res) => {
       setCommands((prev) => prev.map((c) => (c.id === res.id ? { ...c, ...res } : c)));
+      if (res.stdout) {
+        setTerminalLines((prev) => [...prev, { kind: 'out', text: res.stdout }]);
+      }
+      if (res.stderr) {
+        setTerminalLines((prev) => [...prev, { kind: 'err', text: res.stderr }]);
+      }
       addToast(`Command finished: ${res.command}`, 'success');
+    });
+    const offPtyOut = apiClient.on('pty:output', (ev) => {
+      if (ev?.data) {
+        setTerminalLines((prev) => [...prev, { kind: 'out', text: String(ev.data) }]);
+      }
     });
     return () => {
       offHeartbeat();
       offResult();
+      offPtyOut();
     };
   }, [apiClient, loadDevices, addToast]);
 
   useEffect(() => {
     if (selectedDevice) {
       void loadCommands(selectedDevice.id);
+      apiClient
+        ?.listDevicePatches(selectedDevice.id)
+        .then(setDevicePatches)
+        .catch(() => setDevicePatches([]));
+      setTerminalLines([
+        {
+          kind: 'out',
+          text: `Connected audit-recorded terminal session -> ${selectedDevice.hostname} (${selectedDevice.osPlatform}, ${selectedDevice.servicePrivilege || 'Standard'})`,
+        },
+      ]);
     } else {
       setCommands([]);
+      setDevicePatches([]);
+      setTerminalLines([]);
     }
-  }, [selectedDevice?.id, loadCommands]);
+  }, [selectedDevice?.id, loadCommands, apiClient]);
+
+  const handleToggleUnattended = async (device: ManagedDevice) => {
+    if (!apiClient) return;
+    try {
+      const next = !device.unattendedEnabled;
+      await apiClient.updateDeviceMeta(device.id, { unattendedEnabled: next });
+      setDevices((prev) =>
+        prev.map((d) => (d.id === device.id ? { ...d, unattendedEnabled: next } : d))
+      );
+      if (selectedDevice?.id === device.id) {
+        setSelectedDevice((prev) => (prev ? { ...prev, unattendedEnabled: next } : null));
+      }
+      addToast(
+        next ? `Unattended background access enabled on ${device.hostname}` : 'Unattended access disabled',
+        'success'
+      );
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleConnectUnattended = async (device: ManagedDevice) => {
+    if (!apiClient) return;
+    try {
+      const res = await apiClient.startUnattendedSession(device.id);
+      addToast(`Unattended session ${res.sessionId} triggered on ${device.hostname}`, 'success');
+      onStartRemoteForDevice?.(device);
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleTerminalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apiClient || !selectedDevice || !terminalInput.trim()) return;
+    const cmd = terminalInput.trim();
+    setTerminalLines((prev) => [...prev, { kind: 'in', text: `$ ${cmd}` }]);
+    setTerminalHistory((prev) => [cmd, ...prev.slice(0, 49)]);
+    setHistoryCursor(-1);
+    setTerminalInput('');
+    try {
+      // Relay over live WebSocket PTY AND queue allowlisted execution for HTTP-polling agents
+      apiClient.sendRealtime('pty:input', {
+        deviceId: selectedDevice.id,
+        sessionId: `PTY-${selectedDevice.id}`,
+        data: `${cmd}\n`,
+      });
+      const queued = await apiClient.queueDeviceCommand(selectedDevice.id, cmd);
+      setCommands((prev) => [queued, ...prev]);
+    } catch (err) {
+      setTerminalLines((prev) => [...prev, { kind: 'err', text: `Error: ${(err as Error).message}` }]);
+    }
+  };
+
+  const handleTriggerPatchScan = async () => {
+    if (!apiClient || !selectedDevice) return;
+    try {
+      await apiClient.triggerPatchScan(selectedDevice.id);
+      addToast(`Queued patch scan on ${selectedDevice.hostname}`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleCreatePatchSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apiClient || !newSchedName.trim()) return;
+    try {
+      const created = await apiClient.createPatchSchedule({
+        name: newSchedName.trim(),
+        deviceGroup: groupFilter,
+        dayOfWeek: newSchedDay,
+        windowStartUtc: newSchedTime,
+        autoApproveSeverity: 'critical',
+        rebootPolicy: 'if_required',
+      });
+      setPatchSchedules((prev) => [created, ...prev]);
+      setNewSchedName('');
+      addToast(`Created maintenance window "${created.name}"`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
 
   const handleRunPlaybook = async (playbookId: string) => {
     if (!apiClient || !selectedDevice) return;
@@ -393,112 +541,345 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             </div>
 
             {/* Right Endpoint Inspector */}
-            <Card className="lg:col-span-5 p-4 flex flex-col h-[520px]">
+            <Card className="lg:col-span-5 p-4 flex flex-col h-[580px]">
               {selectedDevice ? (
                 <>
-                  <div className="pb-3 border-b border-[#E6E5E0] dark:border-[#26262B] flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5] truncate">
-                        {selectedDevice.hostname}
-                      </h3>
-                      <p className="text-[11px] text-[#71717A] truncate mt-0.5">
-                        {selectedDevice.cpuModel || selectedDevice.arch} ({selectedDevice.totalMemory || 'N/A'})
-                      </p>
+                  <div className="pb-3 border-b border-[#E6E5E0] dark:border-[#26262B] space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5] truncate">
+                            {selectedDevice.hostname}
+                          </h3>
+                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA]">
+                            {selectedDevice.servicePrivilege || 'Standard'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#71717A] truncate mt-0.5">
+                          {selectedDevice.cpuModel || selectedDevice.arch} ({selectedDevice.totalMemory || 'N/A'})
+                        </p>
+                      </div>
+                      <select
+                        value={selectedDevice.deviceGroup || 'General'}
+                        onChange={(e) => void handleChangeDeviceGroup(selectedDevice.id, e.target.value)}
+                        className="px-2 py-1 text-[11px] bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
+                      >
+                        {GROUPS.filter((g) => g !== 'All').map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                    <select
-                      value={selectedDevice.deviceGroup || 'General'}
-                      onChange={(e) => void handleChangeDeviceGroup(selectedDevice.id, e.target.value)}
-                      className="px-2 py-1 text-[11px] bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
-                    >
-                      {GROUPS.filter((g) => g !== 'All').map((g) => (
-                        <option key={g} value={g}>
-                          {g}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
 
-                  {playbooks.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {playbooks.map((pb) => (
+                    {/* Unattended Access Bar */}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#52525B] dark:text-[#A1A1AA] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedDevice.unattendedEnabled)}
+                          onChange={() => void handleToggleUnattended(selectedDevice)}
+                          className="accent-[#111113]"
+                        />
+                        Unattended Background Access
+                      </label>
+                      {selectedDevice.unattendedEnabled && (
                         <button
-                          key={pb.id}
                           type="button"
-                          onClick={() => void handleRunPlaybook(pb.id)}
-                          title={pb.description}
-                          className="px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] hover:border-[#111113] dark:hover:border-white text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] transition-colors"
+                          onClick={() => void handleConnectUnattended(selectedDevice)}
+                          className="px-2.5 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-[11px] font-medium hover:opacity-90"
                         >
-                          + {pb.name}
+                          Unattended Connect
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inspector Mode Tabs */}
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B]">
+                      {(['overview', 'terminal', 'patches'] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          onClick={() => setInspectorTab(tab)}
+                          className={`py-1 px-2 rounded text-[11px] font-medium capitalize transition-colors ${
+                            inspectorTab === tab
+                              ? 'bg-white dark:bg-[#111113] text-[#111113] dark:text-white shadow-sm'
+                              : 'text-[#71717A]'
+                          }`}
+                        >
+                          {tab === 'overview'
+                            ? 'Playbooks'
+                            : tab === 'terminal'
+                            ? 'Live Terminal'
+                            : `Patches (${devicePatches.length})`}
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  {inspectorTab === 'overview' && (
+                    <>
+                      {playbooks.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {playbooks.map((pb) => (
+                            <button
+                              key={pb.id}
+                              type="button"
+                              onClick={() => void handleRunPlaybook(pb.id)}
+                              title={pb.description}
+                              className="px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] hover:border-[#111113] dark:hover:border-white text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] transition-colors"
+                            >
+                              + {pb.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <form onSubmit={handleQueueCommand} className="mt-3 flex gap-2">
+                        <input
+                          type="text"
+                          value={commandInput}
+                          onChange={(e) => setCommandInput(e.target.value)}
+                          placeholder={
+                            selectedDevice.osPlatform === 'win32'
+                              ? 'e.g. ipconfig /all'
+                              : 'e.g. uptime'
+                          }
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] text-[#111113] dark:text-[#F4F4F5] rounded-md outline-none focus:border-[#111113] dark:focus:border-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isQueuing || !commandInput.trim()}
+                          className="px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] rounded-md text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <PlayIcon className="w-3 h-3" />
+                          Run
+                        </button>
+                      </form>
+
+                      <div className="mt-3 flex-1 overflow-y-auto space-y-2.5">
+                        {commands.length === 0 ? (
+                          <div className="text-xs text-[#71717A] text-center py-10">
+                            No diagnostic commands run on this endpoint yet.
+                          </div>
+                        ) : (
+                          commands.map((cmd) => (
+                            <div
+                              key={cmd.id}
+                              className="p-3 rounded-md bg-[#0E0E11] border border-[#26262B] text-[#E4E4E7] font-mono text-[11px] space-y-1.5"
+                            >
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="text-white truncate">$ {cmd.command}</span>
+                                <span
+                                  className={`text-[10px] uppercase shrink-0 ${
+                                    cmd.status === 'completed'
+                                      ? 'text-emerald-400'
+                                      : cmd.status === 'pending'
+                                      ? 'text-amber-400'
+                                      : 'text-red-400'
+                                  }`}
+                                >
+                                  {cmd.status}
+                                </span>
+                              </div>
+                              {cmd.stdout && (
+                                <pre className="whitespace-pre-wrap text-[#A1A1AA] text-[10px] max-h-32 overflow-y-auto">
+                                  {cmd.stdout}
+                                </pre>
+                              )}
+                              {cmd.stderr && (
+                                <pre className="whitespace-pre-wrap text-red-400 text-[10px]">
+                                  {cmd.stderr}
+                                </pre>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </>
                   )}
 
-                  <form onSubmit={handleQueueCommand} className="mt-3 flex gap-2">
-                    <input
-                      type="text"
-                      value={commandInput}
-                      onChange={(e) => setCommandInput(e.target.value)}
-                      placeholder={
-                        selectedDevice.osPlatform === 'win32'
-                          ? 'e.g. ipconfig /all'
-                          : 'e.g. uptime'
-                      }
-                      className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] text-[#111113] dark:text-[#F4F4F5] rounded-md outline-none focus:border-[#111113] dark:focus:border-white"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isQueuing || !commandInput.trim()}
-                      className="px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] rounded-md text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <PlayIcon className="w-3 h-3" />
-                      Run
-                    </button>
-                  </form>
-
-                  <div className="mt-3 flex-1 overflow-y-auto space-y-2.5">
-                    {commands.length === 0 ? (
-                      <div className="text-xs text-[#71717A] text-center py-10">
-                        No diagnostic commands run on this endpoint yet.
-                      </div>
-                    ) : (
-                      commands.map((cmd) => (
-                        <div
-                          key={cmd.id}
-                          className="p-3 rounded-md bg-[#0E0E11] border border-[#26262B] text-[#E4E4E7] font-mono text-[11px] space-y-1.5"
+                  {inspectorTab === 'terminal' && (
+                    <div className="mt-3 flex-1 flex flex-col min-h-0 rounded-md bg-[#09090B] border border-[#26262B] overflow-hidden">
+                      <div className="px-3 py-1.5 border-b border-[#26262B] flex items-center justify-between text-[10px] font-mono text-[#71717A]">
+                        <span>fixdesk@{selectedDevice.hostname} · Audit-Recorded PTY</span>
+                        <button
+                          type="button"
+                          onClick={() => setTerminalLines([])}
+                          className="hover:text-white"
                         >
-                          <div className="flex justify-between items-center gap-2">
-                            <span className="text-white truncate">$ {cmd.command}</span>
-                            <span
-                              className={`text-[10px] uppercase shrink-0 ${
-                                cmd.status === 'completed'
-                                  ? 'text-emerald-400'
-                                  : cmd.status === 'pending'
-                                  ? 'text-amber-400'
-                                  : 'text-red-400'
-                              }`}
-                            >
-                              {cmd.status}
-                            </span>
-                          </div>
-                          {cmd.stdout && (
-                            <pre className="whitespace-pre-wrap text-[#A1A1AA] text-[10px] max-h-32 overflow-y-auto">
-                              {cmd.stdout}
-                            </pre>
-                          )}
-                          {cmd.stderr && (
-                            <pre className="whitespace-pre-wrap text-red-400 text-[10px]">
-                              {cmd.stderr}
-                            </pre>
-                          )}
+                          Clear
+                        </button>
+                      </div>
+                      <div className="flex-1 overflow-y-auto p-3 font-mono text-[11px] space-y-1.5">
+                        {terminalLines.map((line, i) => (
+                          <pre
+                            key={i}
+                            className={`whitespace-pre-wrap break-words ${
+                              line.kind === 'in'
+                                ? 'text-emerald-400 font-semibold'
+                                : line.kind === 'err'
+                                ? 'text-red-400'
+                                : 'text-[#D4D4D8]'
+                            }`}
+                          >
+                            {line.text}
+                          </pre>
+                        ))}
+                      </div>
+                      <form
+                        onSubmit={handleTerminalSubmit}
+                        className="border-t border-[#26262B] px-3 py-2 flex items-center gap-2 bg-[#0E0E11]"
+                      >
+                        <span className="font-mono text-xs text-emerald-400">$</span>
+                        <input
+                          type="text"
+                          value={terminalInput}
+                          onChange={(e) => setTerminalInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowUp' && terminalHistory.length > 0) {
+                              e.preventDefault();
+                              const nextIdx = Math.min(terminalHistory.length - 1, historyCursor + 1);
+                              setHistoryCursor(nextIdx);
+                              setTerminalInput(terminalHistory[nextIdx]);
+                            } else if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              const nextIdx = historyCursor - 1;
+                              setHistoryCursor(nextIdx);
+                              setTerminalInput(nextIdx >= 0 ? terminalHistory[nextIdx] : '');
+                            }
+                          }}
+                          placeholder="Type allowlisted command (e.g. ipconfig /all, sc query spooler)..."
+                          className="flex-1 bg-transparent font-mono text-xs text-white placeholder-[#71717A] outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!terminalInput.trim()}
+                          className="px-2.5 py-1 rounded bg-white text-[#09090B] font-mono text-[11px] font-medium disabled:opacity-40"
+                        >
+                          Send
+                        </button>
+                      </form>
+                    </div>
+                  )}
+
+                  {inspectorTab === 'patches' && (
+                    <div className="mt-3 flex-1 flex flex-col min-h-0 space-y-3 overflow-y-auto">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[11px] text-[#71717A] font-mono">
+                          {patchSummary
+                            ? `Fleet Compliance: ${patchSummary.compliancePercent}% (${patchSummary.criticalCount} critical)`
+                            : 'OS & Package Patch Audit'}
                         </div>
-                      ))
-                    )}
-                  </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleTriggerPatchScan()}
+                          className="px-2.5 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-[11px] font-medium"
+                        >
+                          Scan Patches Now
+                        </button>
+                      </div>
+
+                      {devicePatches.length === 0 ? (
+                        <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-xs text-[#71717A] text-center">
+                          No pending patches reported. Click &ldquo;Scan Patches Now&rdquo; to audit winget / brew / apt updates.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {devicePatches.map((p) => (
+                            <div
+                              key={p.id}
+                              className="p-2.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-[#111113] dark:text-[#F4F4F5] truncate">
+                                  {p.name}
+                                </div>
+                                <div className="font-mono text-[10px] text-[#71717A]">
+                                  {p.currentVersion} &rarr; {p.availableVersion} ({p.source})
+                                </div>
+                              </div>
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono text-[10px] uppercase shrink-0 ${
+                                  p.severity === 'critical'
+                                    ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                                    : p.severity === 'important'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                    : 'bg-[#E6E5E0] text-[#52525B] dark:bg-[#26262B] dark:text-[#A1A1AA]'
+                                }`}
+                              >
+                                {p.severity}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-2">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                          Maintenance Windows ({patchSchedules.length})
+                        </div>
+                        <form onSubmit={handleCreatePatchSchedule} className="grid grid-cols-3 gap-1.5">
+                          <input
+                            type="text"
+                            value={newSchedName}
+                            onChange={(e) => setNewSchedName(e.target.value)}
+                            placeholder="Window name"
+                            className="col-span-3 px-2 py-1 text-xs rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] outline-none"
+                          />
+                          <select
+                            value={newSchedDay}
+                            onChange={(e) => setNewSchedDay(e.target.value)}
+                            className="px-2 py-1 text-xs rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] outline-none"
+                          >
+                            {['Sunday', 'Saturday', 'Wednesday', 'Friday'].map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={newSchedTime}
+                            onChange={(e) => setNewSchedTime(e.target.value)}
+                            placeholder="02:00"
+                            className="px-2 py-1 text-xs font-mono rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!newSchedName.trim()}
+                            className="px-2 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium disabled:opacity-40"
+                          >
+                            Schedule
+                          </button>
+                        </form>
+                        {patchSchedules.map((s) => (
+                          <div
+                            key={s.id}
+                            className="px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] flex items-center justify-between text-[11px]"
+                          >
+                            <span>
+                              <strong>{s.name}</strong> · {s.deviceGroup} · {s.dayOfWeek} {s.windowStartUtc} UTC
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiClient?.deletePatchSchedule(s.id);
+                                setPatchSchedules((prev) => prev.filter((x) => x.id !== s.id));
+                              }}
+                              className="text-red-600 hover:underline text-[10px]"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="flex-1 flex items-center justify-center text-center text-xs text-[#71717A] px-6">
-                  Select an endpoint from the fleet list to inspect hardware details and queue allowlisted commands.
+                  Select an endpoint from the fleet list to inspect hardware details, open Live Terminal, manage patches, or start unattended remote access.
                 </div>
               )}
             </Card>

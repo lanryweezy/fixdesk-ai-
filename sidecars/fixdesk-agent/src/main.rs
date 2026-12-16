@@ -1,4 +1,6 @@
+mod patches;
 mod security;
+mod service;
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -157,7 +159,9 @@ fn send_heartbeat_and_drain(cfg: &AgentConfig, sys: &mut System) -> Result<usize
         "cpuUsage": cpu_usage,
         "memUsage": mem_usage,
         "diskUsage": disk_usage,
-        "loggedInUser": current_username()
+        "loggedInUser": current_username(),
+        "servicePrivilege": service::detect_privilege_level(),
+        "unattendedReady": true
     });
 
     let resp = ureq::post(&format!("{}/api/devices/heartbeat", cfg.server_url))
@@ -176,6 +180,27 @@ fn send_heartbeat_and_drain(cfg: &AgentConfig, sys: &mut System) -> Result<usize
 
     let mut processed = 0usize;
     for cmd in body.pending_commands {
+        if cmd.command.trim() == "__FIXDESK_SCAN_PATCHES__" {
+            let found = patches::scan_pending_patches();
+            let _ = ureq::post(&format!("{}/api/devices/patches/report", cfg.server_url))
+                .set("Content-Type", "application/json")
+                .set("X-Device-Token", &cfg.device_token)
+                .send_json(serde_json::json!({ "patches": found }));
+            let _ = ureq::post(&format!(
+                "{}/api/devices/commands/{}/result",
+                cfg.server_url, cmd.id
+            ))
+            .set("Content-Type", "application/json")
+            .set("X-Device-Token", &cfg.device_token)
+            .send_json(serde_json::json!({
+                "status": "completed",
+                "stdout": format!("Patch scan complete: {} pending update(s) reported.", found.len()),
+                "stderr": ""
+            }));
+            processed += 1;
+            continue;
+        }
+
         let exec = security::execute_safe_command(&cmd.command);
         let result_payload = serde_json::json!({
             "status": exec.status,
@@ -216,14 +241,57 @@ fn main() {
             let enrolled = config_path.exists();
             let info = serde_json::json!({
                 "agent": "fixdesk-agent",
-                "version": "0.1.0-rust",
+                "version": "0.2.0-rust",
                 "platform": node_platform_name(),
                 "hostname": System::host_name().unwrap_or_default(),
                 "enrolled": enrolled,
                 "configPath": config_path.to_string_lossy(),
+                "service": service::query_service_status(),
                 "metrics": { "cpuUsage": cpu, "memUsage": mem, "diskUsage": disk }
             });
             println!("{}", serde_json::to_string(&info).unwrap_or_default());
+        }
+        "scan-patches" => {
+            let found = patches::scan_pending_patches();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "count": found.len(),
+                    "patches": found
+                }))
+                .unwrap_or_default()
+            );
+        }
+        "service" => {
+            let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
+            match action {
+                "install" => {
+                    let exe = std::env::current_exe()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| "fixdesk-agent.exe".to_string());
+                    let interval: u64 = find_arg_value(&args, "--interval")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(30);
+                    match service::install_native_service(&exe, interval) {
+                        Ok(msg) => println!("{}", serde_json::json!({ "ok": true, "message": msg })),
+                        Err(err) => {
+                            eprintln!("[fixdesk-agent] {err}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "uninstall" => match service::uninstall_native_service() {
+                    Ok(msg) => println!("{}", serde_json::json!({ "ok": true, "message": msg })),
+                    Err(err) => {
+                        eprintln!("[fixdesk-agent] {err}");
+                        std::process::exit(1);
+                    }
+                },
+                _ => {
+                    println!("{}", serde_json::to_string(&service::query_service_status()).unwrap_or_default());
+                }
+            }
         }
         "enroll" => {
             let server_url = find_arg_value(&args, "--server")

@@ -167,6 +167,54 @@ export class RealtimeHub {
             }
           }
         }
+        return;
+      }
+
+      // Unattended background remote access trigger (technician/org_admin only)
+      if (msg.event === 'remote:unattended_connect') {
+        if (sender.kind !== 'user' || sender.role === 'end_user') return;
+        const { targetDeviceId, sessionId } = msg.payload || {};
+        if (!targetDeviceId) return;
+        const payload = {
+          sessionId: sessionId || `UNATT-${Date.now()}`,
+          targetDeviceId,
+          fromUserId: sender.userId,
+          technicianName: sender.userName || 'IT Support',
+        };
+        this.sendToDevice(sender.orgId, targetDeviceId, 'remote:unattended_connect', payload);
+        // Also notify desktop host sessions in the same org listening for unattended connect
+        this.broadcastToOrg(sender.orgId, 'remote:unattended_connect', payload);
+        return;
+      }
+
+      // Live Interactive Remote Terminal (PTY / streaming command relay over WebSocket)
+      if (msg.event === 'pty:open' || msg.event === 'pty:input' || msg.event === 'pty:close') {
+        if (sender.kind !== 'user' || sender.role === 'end_user') return;
+        const { deviceId, sessionId, data } = msg.payload || {};
+        if (!deviceId) return;
+        this.sendToDevice(sender.orgId, deviceId, msg.event, {
+          sessionId,
+          deviceId,
+          fromUserId: sender.userId,
+          technicianName: sender.userName || 'IT Support',
+          data,
+        });
+        return;
+      }
+
+      if (msg.event === 'pty:output') {
+        const { toUserId, sessionId, deviceId, data, exitCode } = msg.payload || {};
+        const outPayload = {
+          sessionId,
+          deviceId: deviceId || sender.deviceId,
+          data,
+          exitCode,
+        };
+        if (toUserId) {
+          this.sendToUser(sender.orgId, toUserId, 'pty:output', outPayload);
+        } else {
+          this.broadcastToOrg(sender.orgId, 'pty:output', outPayload, ['technician', 'org_admin']);
+        }
       }
     } catch {
       // Ignore malformed client frames

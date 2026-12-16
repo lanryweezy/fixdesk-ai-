@@ -85,6 +85,17 @@ export interface ElectronApi {
     platform: string;
   }>;
   executeInputAction?: (action: any) => Promise<{ ok: boolean; error?: string }>;
+  getDisplays?: () => Promise<
+    Array<{
+      id: string;
+      index: number;
+      label: string;
+      primary: boolean;
+      bounds: { x: number; y: number; width: number; height: number };
+      scaleFactor: number;
+    }>
+  >;
+  setPrivacyCurtain?: (enabled: boolean) => Promise<{ enabled: boolean; monitors: number }>;
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) => Promise<string>;

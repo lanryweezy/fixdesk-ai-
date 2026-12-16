@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getInputDriverStatus: () => ipcRenderer.invoke('input-get-status'),
   setRemoteControlArmed: (armed: boolean) => ipcRenderer.invoke('input-set-armed', armed),
   executeInputAction: (action: any) => ipcRenderer.invoke('input-execute', action),
+  getDisplays: () => ipcRenderer.invoke('get-displays'),
+  setPrivacyCurtain: (enabled: boolean) => ipcRenderer.invoke('set-privacy-curtain', enabled),
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) =>

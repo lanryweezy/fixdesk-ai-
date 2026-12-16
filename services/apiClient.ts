@@ -117,6 +117,8 @@ export interface ManagedDevice {
   agentVersion?: string;
   deviceGroup?: string;
   tags?: string[];
+  unattendedEnabled?: boolean;
+  servicePrivilege?: string;
   cpuUsage: number;
   memUsage: number;
   diskUsage: number;
@@ -518,11 +520,91 @@ export class FixDeskApiClient {
       { method: 'POST' }
     );
   }
-  updateDeviceMeta(deviceId: string, payload: { deviceGroup?: string; tags?: string[] }) {
-    return this.request<{ id: string; deviceGroup: string; tags: string[] }>(
-      `/api/devices/${encodeURIComponent(deviceId)}`,
-      { method: 'PATCH', body: JSON.stringify(payload) }
+  updateDeviceMeta(
+    deviceId: string,
+    payload: { deviceGroup?: string; tags?: string[]; unattendedEnabled?: boolean }
+  ) {
+    return this.request<{
+      id: string;
+      deviceGroup: string;
+      tags: string[];
+      unattendedEnabled: boolean;
+    }>(`/api/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+  startUnattendedSession(deviceId: string) {
+    return this.request<{ ok: boolean; sessionId: string; deviceId: string; hostname: string }>(
+      `/api/devices/${encodeURIComponent(deviceId)}/unattended-session`,
+      { method: 'POST' }
     );
+  }
+  listDevicePatches(deviceId: string) {
+    return this.request<
+      Array<{
+        id: string;
+        deviceId: string;
+        packageId: string;
+        name: string;
+        currentVersion: string;
+        availableVersion: string;
+        severity: 'critical' | 'important' | 'moderate' | 'low';
+        source: string;
+        status: string;
+        detectedAt: string;
+      }>
+    >(`/api/devices/${encodeURIComponent(deviceId)}/patches`);
+  }
+  triggerPatchScan(deviceId: string) {
+    return this.request<{ ok: boolean; commandId: string }>(
+      `/api/devices/${encodeURIComponent(deviceId)}/patches/scan`,
+      { method: 'POST' }
+    );
+  }
+  getFleetPatchSummary() {
+    return this.request<{
+      totalDevices: number;
+      compliantDevices: number;
+      devicesNeedingPatches: number;
+      compliancePercent: number;
+      totalPendingPatches: number;
+      criticalCount: number;
+      importantCount: number;
+    }>('/api/patches/summary');
+  }
+  listPatchSchedules() {
+    return this.request<
+      Array<{
+        id: string;
+        name: string;
+        deviceGroup: string;
+        dayOfWeek: string;
+        windowStartUtc: string;
+        autoApproveSeverity: 'critical' | 'important' | 'all';
+        rebootPolicy: 'never' | 'if_required' | 'always';
+        enabled: boolean;
+        createdAt: string;
+      }>
+    >('/api/patches/schedules');
+  }
+  createPatchSchedule(payload: {
+    name: string;
+    deviceGroup: string;
+    dayOfWeek: string;
+    windowStartUtc: string;
+    autoApproveSeverity: 'critical' | 'important' | 'all';
+    rebootPolicy: 'never' | 'if_required' | 'always';
+  }) {
+    return this.request<any>('/api/patches/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  deletePatchSchedule(id: string) {
+    return this.request<{ ok: boolean }>(`/api/patches/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   }
   runBatchPlaybook(payload: { playbookId: string; deviceGroup?: string; deviceIds?: string[] }) {
     return this.request<{ targetCount: number; queuedCount: number; queued: any[] }>(

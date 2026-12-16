@@ -6,6 +6,15 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DisplayBounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct InputAction {
     #[serde(rename = "type")]
     action_type: String,
@@ -13,6 +22,7 @@ struct InputAction {
     y: Option<f64>,
     from_x: Option<f64>,
     from_y: Option<f64>,
+    display_bounds: Option<DisplayBounds>,
     button: Option<String>,
     key: Option<String>,
     modifiers: Option<Vec<String>>,
@@ -151,16 +161,33 @@ fn map_modifier(name: &str) -> Option<Key> {
     }
 }
 
-fn resolve_abs_point(enigo: &Enigo, x: f64, y: f64) -> Result<(i32, i32), String> {
+fn resolve_abs_point(
+    enigo: &Enigo,
+    x: f64,
+    y: f64,
+    bounds: Option<&DisplayBounds>,
+) -> Result<(i32, i32), String> {
+    if let Some(b) = bounds {
+        if b.width > 1 && b.height > 1 {
+            let px = b.x + clamp_normalized_coord(x, b.width);
+            let py = b.y + clamp_normalized_coord(y, b.height);
+            return Ok((px, py));
+        }
+    }
     let (width, height) = enigo
         .main_display()
         .map_err(|e| format!("Failed to read display dimensions: {e}"))?;
     Ok((clamp_normalized_coord(x, width), clamp_normalized_coord(y, height)))
 }
 
-fn move_if_present(enigo: &mut Enigo, x: Option<f64>, y: Option<f64>) -> Result<(), String> {
+fn move_if_present(
+    enigo: &mut Enigo,
+    x: Option<f64>,
+    y: Option<f64>,
+    bounds: Option<&DisplayBounds>,
+) -> Result<(), String> {
     if let (Some(nx), Some(ny)) = (x, y) {
-        let (abs_x, abs_y) = resolve_abs_point(enigo, nx, ny)?;
+        let (abs_x, abs_y) = resolve_abs_point(enigo, nx, ny, bounds)?;
         enigo
             .move_mouse(abs_x, abs_y, Coordinate::Abs)
             .map_err(|e| format!("Failed to move mouse: {e}"))?;
@@ -212,29 +239,30 @@ fn execute_hotkey_chord(enigo: &mut Enigo, keys: &[String]) -> Result<(), String
 }
 
 fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), String> {
+    let bounds = action.display_bounds.as_ref();
     match action.action_type.as_str() {
         "move" => {
             if action.x.is_none() || action.y.is_none() {
                 Err("Missing normalized x or y coordinate for move action".to_string())
             } else {
-                move_if_present(enigo, action.x, action.y)
+                move_if_present(enigo, action.x, action.y, bounds)
             }
         }
         "click" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             let btn = map_button(action.button.as_deref());
             enigo
                 .button(btn, Direction::Click)
                 .map_err(|e| format!("Failed to click: {e}"))
         }
         "right_click" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             enigo
                 .button(Button::Right, Direction::Click)
                 .map_err(|e| format!("Failed to right-click: {e}"))
         }
         "double_click" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             enigo
                 .button(Button::Left, Direction::Click)
                 .map_err(|e| format!("Failed first click: {e}"))?;
@@ -256,8 +284,8 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             let ty = action
                 .y
                 .ok_or_else(|| "Missing target y coordinate for drag".to_string())?;
-            let (sx, sy) = resolve_abs_point(enigo, fx, fy)?;
-            let (ex, ey) = resolve_abs_point(enigo, tx, ty)?;
+            let (sx, sy) = resolve_abs_point(enigo, fx, fy, bounds)?;
+            let (ex, ey) = resolve_abs_point(enigo, tx, ty, bounds)?;
             let btn = map_button(action.button.as_deref());
 
             enigo
@@ -286,21 +314,21 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             release_res
         }
         "mouse_down" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             let btn = map_button(action.button.as_deref());
             enigo
                 .button(btn, Direction::Press)
                 .map_err(|e| format!("Failed to press mouse button: {e}"))
         }
         "mouse_up" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             let btn = map_button(action.button.as_deref());
             enigo
                 .button(btn, Direction::Release)
                 .map_err(|e| format!("Failed to release mouse button: {e}"))
         }
         "scroll" => {
-            move_if_present(enigo, action.x, action.y)?;
+            move_if_present(enigo, action.x, action.y, bounds)?;
             let dy = action.delta_y.unwrap_or(0);
             let dx = action.delta_x.unwrap_or(0);
             if dy != 0 {
@@ -344,7 +372,7 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 .as_deref()
                 .ok_or_else(|| "Missing 'text' field".to_string())?;
             if action.x.is_some() && action.y.is_some() {
-                move_if_present(enigo, action.x, action.y)?;
+                move_if_present(enigo, action.x, action.y, bounds)?;
                 enigo
                     .button(Button::Left, Direction::Click)
                     .map_err(|e| format!("Failed to click before typing: {e}"))?;
@@ -479,6 +507,7 @@ fn main() {
                 y: None,
                 from_x: None,
                 from_y: None,
+                display_bounds: None,
                 button: None,
                 key: None,
                 modifiers: None,

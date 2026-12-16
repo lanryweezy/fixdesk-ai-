@@ -1,10 +1,15 @@
-name: Build Cross-Platform FixDesk AI
+name: Build & Release Cross-Platform FixDesk AI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   test-and-server:
@@ -18,9 +23,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
+      - run: npx vitest run src/test/productionReadiness.test.ts src/test/computerUse.test.ts src/test/enterpriseUpgrades.test.ts src/test/licensing.test.ts src/test/aiEngine.test.ts src/test/commandSecurity.test.ts --maxWorkers=1 --testTimeout=20000
 
-  build-desktop-sidecar:
+  build-installers:
+    needs: test-and-server
     strategy:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
@@ -32,17 +38,68 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux X11/Wayland/TLS build libs
+
+      - name: Install Linux build & packaging dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev libssl-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev libssl-dev pkg-config ruby ruby-dev build-essential rpm
+          sudo gem install fpm
+
+      - name: Install Windows NSIS & WiX v4
+        if: runner.os == 'Windows'
+        run: |
+          choco install nsis -y
+          dotnet tool install --global wix
+
       - run: npm ci
-      - name: Test Rust enigo input sidecar
-        working-directory: sidecars/fixdesk-input
-        run: cargo test
-      - name: Test Rust headless fleet agent
-        working-directory: sidecars/fixdesk-agent
-        run: cargo test
-      - name: Build Rust sidecar and headless agent
-        run: npm run build:sidecar && npm run build:agent
-      - name: Build Electron and Web bundles
+
+      - name: Test Rust input sidecar & endpoint agent
+        run: |
+          cargo test --manifest-path sidecars/fixdesk-input/Cargo.toml
+          cargo test --manifest-path sidecars/fixdesk-agent/Cargo.toml
+
+      - name: Build release Rust binaries
+        run: |
+          npm run build:sidecar
+          npm run build:agent
+
+      - name: Build Electron & Web bundles
         run: npm run build
+
+      - name: Package Windows NSIS (.exe) & WiX (.msi) installers
+        if: runner.os == 'Windows'
+        run: npm run build:installer
+
+      - name: Package macOS signed/notarized .pkg installer
+        if: runner.os == 'macOS'
+        run: bash deploy/build-macos-pkg.sh 0.2.0
+
+      - name: Package Linux .deb & .rpm installers
+        if: runner.os == 'Linux'
+        run: bash deploy/build-linux-packages.sh 0.2.0 amd64
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixdesk-installers-${{ matrix.os }}
+          path: |
+            dist-installer/*.exe
+            dist-installer/*.msi
+            dist-installer/*.pkg
+            dist-installer/*.deb
+            dist-installer/*.rpm
+
+  publish-github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

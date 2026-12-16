@@ -10,6 +10,7 @@ import {
   safeStorage,
   Notification,
   globalShortcut,
+  screen,
 } from 'electron';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -43,6 +44,50 @@ process.env.VITE_PUBLIC = process.env.VITE_DEV_SERVER_URL
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let curtainWindows: BrowserWindow[] = [];
+
+function setPrivacyCurtainEnabled(enabled: boolean): { enabled: boolean; monitors: number } {
+  for (const cw of curtainWindows) {
+    if (!cw.isDestroyed()) cw.close();
+  }
+  curtainWindows = [];
+
+  if (!enabled) {
+    return { enabled: false, monitors: 0 };
+  }
+
+  const displays = screen.getAllDisplays();
+  const html = encodeURIComponent(
+    `<!doctype html><html><body style="margin:0;background:#09090B;color:#E4E4E7;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;user-select:none;">
+      <div style="font-family:monospace;font-size:12px;letter-spacing:0.12em;color:#71717A;text-transform:uppercase;">FixDesk AI Privacy Curtain Active</div>
+      <h1 style="font-size:22px;font-weight:600;margin:10px 0 6px;">IT Maintenance in Progress</h1>
+      <p style="font-size:13px;color:#A1A1AA;margin:0;">Screen hidden from physical observers. Press <strong>Ctrl+Shift+Esc</strong> anytime to end remote control.</p>
+    </body></html>`
+  );
+
+  for (const d of displays) {
+    const cw = new BrowserWindow({
+      x: d.bounds.x,
+      y: d.bounds.y,
+      width: d.bounds.width,
+      height: d.bounds.height,
+      frame: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      fullscreenable: false,
+      backgroundColor: '#09090B',
+      webPreferences: { contextIsolation: true, nodeIntegration: false },
+    });
+    cw.setAlwaysOnTop(true, 'screen-saver');
+    cw.setIgnoreMouseEvents(true);
+    void cw.loadURL(`data:text/html;charset=utf-8,${html}`);
+    curtainWindows.push(cw);
+  }
+  return { enabled: true, monitors: curtainWindows.length };
+}
 let genAI: GoogleGenerativeAI | null = null;
 let monitoringInterval: NodeJS.Timeout | null = null;
 let schedulerInterval: NodeJS.Timeout | null = null;
@@ -1511,6 +1556,22 @@ const inputDriver = createInputDriver(__dirname);
 
 ipcMain.handle('input-get-status', () => inputDriver.getStatus());
 
+ipcMain.handle('get-displays', () => {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, idx) => ({
+    id: String(d.id),
+    index: idx,
+    label: d.label || `Monitor ${idx + 1}${d.id === primaryId ? ' (Primary)' : ''}`,
+    primary: d.id === primaryId,
+    bounds: d.bounds,
+    scaleFactor: d.scaleFactor,
+  }));
+});
+
+ipcMain.handle('set-privacy-curtain', (_event, enabled: boolean) => {
+  return setPrivacyCurtainEnabled(Boolean(enabled));
+});
+
 ipcMain.handle('input-set-armed', (_event, armed: boolean) => {
   inputDriver.setArmed(Boolean(armed));
   return inputDriver.getStatus();
@@ -1562,6 +1623,7 @@ app.whenReady().then(initDatabase).then(() => {
   try {
     globalShortcut.register('CommandOrControl+Shift+Escape', () => {
       inputDriver.setArmed(false);
+      setPrivacyCurtainEnabled(false);
       win?.webContents.send('remote-kill-switch');
     });
   } catch (err) {

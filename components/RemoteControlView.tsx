@@ -8,6 +8,14 @@ import { useToast } from '../services/ToastContext';
 import { getActiveApiClient } from '../services/apiClientRef';
 import { backend } from '../services/backend';
 import { SpinnerIcon, StopIcon } from './icons/Icons';
+import {
+  applyCodecPreference,
+  ChunkedFileReceiver,
+  formatBytes,
+  sendFileInChunks,
+  type FileTransferProgress,
+  type VideoCodecPreference,
+} from '../services/p2pTransfer';
 
 interface RemoteControlViewProps {
   ticketId?: string;
@@ -172,6 +180,19 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [isVideoRecording, setIsVideoRecording] = useState(false);
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [qualityPreset, setQualityPreset] = useState<'low' | 'balanced' | 'hd'>('balanced');
+  const [codecPref, setCodecPref] = useState<VideoCodecPreference>('auto');
+  const [remoteDisplays, setRemoteDisplays] = useState<Array<{ id: string; name: string }>>([]);
+  const [activeDisplayId, setActiveDisplayId] = useState<string>('');
+  const [privacyCurtainOn, setPrivacyCurtainOn] = useState(false);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const [isFilesDrawerOpen, setIsFilesDrawerOpen] = useState(false);
+  const [isChatDrawerOpen, setIsChatDrawerOpen] = useState(false);
+  const [fileTransfers, setFileTransfers] = useState<FileTransferProgress[]>([]);
+  const [sessionChat, setSessionChat] = useState<Array<{ from: 'me' | 'remote'; text: string; at: string }>>([]);
+  const [sessionChatDraft, setSessionChatDraft] = useState('');
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [isDragOverFiles, setIsDragOverFiles] = useState(false);
+  const [losslessIdleActive, setLosslessIdleActive] = useState(false);
   const [videoRect, setVideoRect] = useState<VideoContentRect | null>(null);
 
   // Computer-Use 2.0 Co-Pilot state
@@ -202,6 +223,17 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const videoChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoTimerRef = useRef<number | null>(null);
+  const fileReceiverRef = useRef<ChunkedFileReceiver>(new ChunkedFileReceiver());
+  const localAudioRef = useRef<MediaStream | null>(null);
+  const lastMouseActivityRef = useRef<number>(Date.now());
+
+  const upsertFileTransfer = useCallback((p: FileTransferProgress) => {
+    setFileTransfers((prev) => {
+      const exists = prev.some((t) => t.transferId === p.transferId);
+      if (exists) return prev.map((t) => (t.transferId === p.transferId ? p : t));
+      return [p, ...prev];
+    });
+  }, []);
 
   const apiClient = getActiveApiClient();
   const isCloudMode = Boolean(apiClient);
@@ -342,6 +374,22 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       peer.on('data', (raw) => {
         try {
           const msg = JSON.parse(String(raw));
+          if (fileReceiverRef.current.handleMessage(msg, upsertFileTransfer)) {
+            return;
+          }
+          if (msg.channel === 'displays-list' && Array.isArray(msg.payload?.displays)) {
+            setRemoteDisplays(msg.payload.displays);
+            if (msg.payload.activeId) setActiveDisplayId(msg.payload.activeId);
+            return;
+          }
+          if (msg.channel === 'session-chat' && typeof msg.payload?.text === 'string') {
+            setSessionChat((prev) => [
+              ...prev,
+              { from: 'remote', text: msg.payload.text, at: new Date().toLocaleTimeString() },
+            ]);
+            setUnreadChatCount((c) => c + 1);
+            return;
+          }
           if (msg.channel === 'clipboard-sync' && typeof msg.payload?.text === 'string') {
             navigator.clipboard?.writeText(msg.payload.text).catch(() => {});
             setClipboardDraft(msg.payload.text);
@@ -427,6 +475,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
     const handleMouseMove = (e: MouseEvent) => {
       if (isDraggingReticle) return;
+      lastMouseActivityRef.current = Date.now();
       const now = performance.now();
       if (now - lastMoveSent < 16) return;
       lastMoveSent = now;
@@ -558,21 +607,35 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       if (!pc?.getStats) return;
       try {
         const stats = await pc.getStats();
+        let measuredRtt: number | null = null;
         stats.forEach((report: any) => {
           if (
             report.type === 'candidate-pair' &&
             report.state === 'succeeded' &&
             typeof report.currentRoundTripTime === 'number'
           ) {
-            setRttMs(Math.round(report.currentRoundTripTime * 1000));
+            measuredRtt = Math.round(report.currentRoundTripTime * 1000);
+            setRttMs(measuredRtt);
           }
         });
+        // Adaptive Bitrate + Lossless Idle Text Mode controller
+        const idleMs = Date.now() - lastMouseActivityRef.current;
+        const isIdle = idleMs > 2200;
+        setLosslessIdleActive(isIdle);
+        if (measuredRtt !== null) {
+          const highLatency = measuredRtt > 180;
+          sendCommand('bitrate-adapt', {
+            maxBitrateKbps: isIdle ? 4500 : highLatency ? 700 : qualityPreset === 'hd' ? 4000 : qualityPreset === 'low' ? 800 : 2000,
+            maxFramerate: isIdle ? 8 : highLatency ? 12 : qualityPreset === 'hd' ? 60 : qualityPreset === 'low' ? 15 : 30,
+            losslessTextMode: isIdle,
+          });
+        }
       } catch {
         // Ignore stats read error
       }
     }, 2000);
     return () => clearInterval(timer);
-  }, [isConnected]);
+  }, [isConnected, qualityPreset, sendCommand]);
 
   const handleSendClipboard = async () => {
     try {
@@ -586,21 +649,89 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     }
   };
 
+  const dispatchChunkedFile = async (file: File) => {
+    if (!peerRef.current || !isConnected) return;
+    setIsFilesDrawerOpen(true);
+    try {
+      await sendFileInChunks(
+        file,
+        (msg) => peerRef.current?.send(JSON.stringify(msg)),
+        upsertFileTransfer
+      );
+      addToast(`Transferred ${file.name} (${formatBytes(file.size)})`, 'success');
+    } catch (err) {
+      addToast((err as Error).message, 'error');
+    }
+  };
+
   const handleSendFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      addToast('P2P quick transfer supports files up to 10 MB.', 'error');
+    void dispatchChunkedFile(file);
+    e.target.value = '';
+  };
+
+  const handleSwitchDisplay = (sourceId: string) => {
+    setActiveDisplayId(sourceId);
+    sendCommand('switch-display', { sourceId });
+    addToast('Switching remote monitor...', 'info');
+  };
+
+  const handleCodecChange = (nextCodec: VideoCodecPreference) => {
+    setCodecPref(nextCodec);
+    const pc = (peerRef.current as any)?._pc as RTCPeerConnection | undefined;
+    const ok = applyCodecPreference(pc, nextCodec);
+    addToast(
+      ok ? `Preferred video codec: ${nextCodec.toUpperCase()}` : `Codec preference set to ${nextCodec.toUpperCase()}`,
+      'info'
+    );
+  };
+
+  const handleTogglePrivacyCurtain = () => {
+    const next = !privacyCurtainOn;
+    setPrivacyCurtainOn(next);
+    sendCommand('privacy-curtain', { enabled: next });
+    addToast(
+      next
+        ? 'Privacy Curtain enabled: remote physical monitor blanked.'
+        : 'Privacy Curtain disabled: remote monitor restored.',
+      'info'
+    );
+  };
+
+  const handleToggleVoiceCall = async () => {
+    if (!peerRef.current) return;
+    if (voiceCallActive) {
+      localAudioRef.current?.getTracks().forEach((t) => {
+        t.enabled = false;
+        t.stop();
+      });
+      localAudioRef.current = null;
+      setVoiceCallActive(false);
+      addToast('Voice call ended', 'info');
       return;
     }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      sendCommand('file-transfer', { name: file.name, size: file.size, dataUrl });
-      addToast(`Sent ${file.name} over encrypted P2P channel`, 'success');
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    try {
+      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localAudioRef.current = audioStream;
+      const track = audioStream.getAudioTracks()[0];
+      if (track) {
+        peerRef.current.addTrack(track, audioStream);
+      }
+      setVoiceCallActive(true);
+      addToast('Live WebRTC voice call started', 'success');
+    } catch {
+      addToast('Microphone permission denied', 'error');
+    }
+  };
+
+  const handleSendSessionChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionChatDraft.trim()) return;
+    const text = sessionChatDraft.trim();
+    sendCommand('session-chat', { text });
+    setSessionChat((prev) => [...prev, { from: 'me', text, at: new Date().toLocaleTimeString() }]);
+    setSessionChatDraft('');
   };
 
   const handleQualityChange = (preset: 'low' | 'balanced' | 'hd') => {
@@ -1117,7 +1248,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             </span>
             {rttMs !== null && (
               <span className="px-2 py-0.5 rounded bg-[#111113] text-emerald-400 font-mono text-[11px] tabular-nums">
-                {rttMs} ms
+                {rttMs} ms{losslessIdleActive ? ' · Crisp Text' : ''}
               </span>
             )}
             {isVerifyingAction && (
@@ -1127,32 +1258,98 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {remoteDisplays.length > 1 && (
+              <select
+                value={activeDisplayId}
+                onChange={(e) => handleSwitchDisplay(e.target.value)}
+                className="px-2 py-1.5 bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
+                title="Switch Remote Monitor"
+              >
+                {remoteDisplays.map((d, i) => (
+                  <option key={d.id} value={d.id}>
+                    Monitor {i + 1}: {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               value={qualityPreset}
               onChange={(e) => handleQualityChange(e.target.value as 'low' | 'balanced' | 'hd')}
-              className="px-2.5 py-1.5 bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
+              className="px-2 py-1.5 bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
               title="Stream quality"
             >
               <option value="low">480p / 15fps</option>
               <option value="balanced">720p / 30fps</option>
               <option value="hd">1080p / 60fps</option>
             </select>
+            <select
+              value={codecPref}
+              onChange={(e) => handleCodecChange(e.target.value as VideoCodecPreference)}
+              className="px-2 py-1.5 bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs font-mono text-[#3F3F46] dark:text-[#D4D4D8] outline-none"
+              title="Video codec preference"
+            >
+              <option value="auto">Codec: Auto</option>
+              <option value="h264">H.264 HW</option>
+              <option value="vp9">VP9</option>
+              <option value="av1">AV1</option>
+            </select>
+            <button
+              type="button"
+              onClick={handleTogglePrivacyCurtain}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+                privacyCurtainOn
+                  ? 'bg-[#111113] text-amber-400 border-amber-500'
+                  : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+              }`}
+              title="Blank remote physical monitor during maintenance"
+            >
+              {privacyCurtainOn ? 'Curtain ON' : 'Privacy Curtain'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleToggleVoiceCall()}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+                voiceCallActive
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+              }`}
+            >
+              {voiceCallActive ? 'Mute Voice' : 'Voice'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsChatDrawerOpen((v) => !v);
+                setUnreadChatCount(0);
+              }}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+                isChatDrawerOpen
+                  ? 'bg-[#111113] text-white border-[#111113] dark:bg-white dark:text-[#09090B]'
+                  : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+              }`}
+            >
+              Chat{unreadChatCount > 0 ? ` (${unreadChatCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFilesDrawerOpen((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-medium border ${
+                isFilesDrawerOpen
+                  ? 'bg-[#111113] text-white border-[#111113] dark:bg-white dark:text-[#09090B]'
+                  : 'bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border-[#E6E5E0] dark:border-[#26262B]'
+              }`}
+            >
+              Files ({fileTransfers.length})
+            </button>
             <button
               type="button"
               onClick={() => void handleSendClipboard()}
               className="px-2.5 py-1.5 bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs font-medium hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
             >
-              Sync clipboard
+              Clipboard
             </button>
             <input ref={fileInputRef} type="file" onChange={handleSendFile} className="hidden" />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 py-1.5 bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-xs font-medium hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21]"
-            >
-              Send file
-            </button>
             <button
               type="button"
               onClick={handleToggleVideoRecording}
@@ -1230,8 +1427,26 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           <div
             ref={viewRef}
             tabIndex={0}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOverFiles(true);
+            }}
+            onDragLeave={() => setIsDragOverFiles(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOverFiles(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void dispatchChunkedFile(f);
+            }}
             className="flex-1 bg-[#09090B] rounded-lg border border-[#26262B] overflow-hidden relative focus:outline-none"
           >
+            {isDragOverFiles && (
+              <div className="absolute inset-0 z-40 bg-blue-600/20 border-2 border-dashed border-blue-400 flex items-center justify-center pointer-events-none">
+                <div className="px-4 py-2 rounded-md bg-[#111113] text-white text-xs font-mono">
+                  Drop file to transfer to remote machine (up to 2 GB chunked P2P)
+                </div>
+              </div>
+            )}
             <video ref={videoRef} autoPlay className="w-full h-full object-contain" />
 
             {/* Pixel-aligned Video Content Overlay Layer */}
@@ -1625,6 +1840,127 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   </div>
                 </div>
               )}
+            </Card>
+          )}
+
+          {isFilesDrawerOpen && (
+            <Card className="w-80 shrink-0 p-4 flex flex-col gap-3 overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                  P2P File Manager (Up to 2 GB)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsFilesDrawerOpen(false)}
+                  className="text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+                >
+                  Close
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2 px-3 rounded-md border border-dashed border-[#D4D4CE] dark:border-[#323238] bg-[#FAF9F7] dark:bg-[#18181B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white"
+              >
+                Select or Drop File to Send
+              </button>
+              <div className="space-y-2 flex-1 overflow-y-auto">
+                {fileTransfers.length === 0 ? (
+                  <p className="text-xs text-[#71717A]">
+                    Drag any installer, ISO, or log file onto the remote screen to transfer in encrypted 64 KB chunks.
+                  </p>
+                ) : (
+                  fileTransfers.map((t) => (
+                    <div
+                      key={t.transferId}
+                      className="p-2.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono truncate">
+                          {t.direction === 'upload' ? 'UP' : 'DOWN'} · {t.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#71717A] shrink-0">
+                          {t.percent}%
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#E6E5E0] dark:bg-[#26262B] rounded overflow-hidden">
+                        <div
+                          className="h-full bg-[#111113] dark:bg-white transition-all"
+                          style={{ width: `${t.percent}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-[#71717A]">
+                        <span>
+                          {formatBytes(t.transferredBytes)} / {formatBytes(t.size)}
+                        </span>
+                        {t.downloadUrl && (
+                          <a
+                            href={t.downloadUrl}
+                            download={t.name}
+                            className="underline text-[#111113] dark:text-white font-semibold"
+                          >
+                            Download
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          )}
+
+          {isChatDrawerOpen && (
+            <Card className="w-80 shrink-0 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                  Session Chat
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsChatDrawerOpen(false)}
+                  className="text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-2 p-2.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] min-h-[200px]">
+                {sessionChat.length === 0 ? (
+                  <p className="text-xs text-[#71717A]">
+                    Chat directly with the remote user over the encrypted WebRTC data channel.
+                  </p>
+                ) : (
+                  sessionChat.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`text-xs p-2 rounded ${
+                        m.from === 'me'
+                          ? 'bg-[#111113] text-white dark:bg-white dark:text-[#09090B] ml-6'
+                          : 'bg-white dark:bg-[#131316] border border-[#E6E5E0] dark:border-[#26262B] mr-6'
+                      }`}
+                    >
+                      <div>{m.text}</div>
+                      <div className="text-[9px] font-mono opacity-60 mt-0.5">{m.at}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form onSubmit={handleSendSessionChat} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={sessionChatDraft}
+                  onChange={(e) => setSessionChatDraft(e.target.value)}
+                  placeholder="Type a message..."
+                  className="flex-1 px-2.5 py-1.5 text-xs rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!sessionChatDraft.trim()}
+                  className="px-3 py-1.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium disabled:opacity-40"
+                >
+                  Send
+                </button>
+              </form>
             </Card>
           )}
         </div>

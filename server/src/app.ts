@@ -95,6 +95,14 @@ import {
 } from './billing';
 import { createEncryptedSqliteBackup, listEncryptedBackups } from './backups';
 import { sendPasswordResetEmail } from './mailer';
+import {
+  createPatchSchedule,
+  ensurePatchTables,
+  getFleetPatchSummary,
+  listDevicePatches,
+  listPatchSchedules,
+  replaceDevicePatches,
+} from './patches';
 
 declare global {
   namespace Express {
@@ -204,6 +212,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   const realtime = new RealtimeHub(httpServer, db);
 
   ensureBillingTables(db);
+  ensurePatchTables(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS password_reset_tokens (
       id TEXT PRIMARY KEY,
@@ -1870,14 +1879,23 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   });
 
   app.post('/api/devices/heartbeat', requireDevice, (req, res) => {
-    const { cpuUsage = 0, memUsage = 0, diskUsage = 0, loggedInUser, ipAddress } = req.body || {};
+    const {
+      cpuUsage = 0,
+      memUsage = 0,
+      diskUsage = 0,
+      loggedInUser,
+      ipAddress,
+      servicePrivilege,
+    } = req.body || {};
     const now = new Date().toISOString();
     const device = req.device!;
 
     db.prepare(
       `UPDATE devices
        SET cpu_usage = ?, mem_usage = ?, disk_usage = ?, logged_in_user = COALESCE(?, logged_in_user),
-           ip_address = COALESCE(?, ip_address), last_seen_at = ?
+           ip_address = COALESCE(?, ip_address),
+           service_privilege = COALESCE(?, service_privilege),
+           last_seen_at = ?
        WHERE id = ?`
     ).run(
       Math.round(Number(cpuUsage) || 0),
@@ -1885,6 +1903,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       Math.round(Number(diskUsage) || 0),
       loggedInUser || null,
       ipAddress || req.ip || null,
+      typeof servicePrivilege === 'string' && servicePrivilege.trim() ? servicePrivilege.trim() : null,
       now,
       device.id
     );
@@ -1934,6 +1953,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         agentVersion: d.agent_version,
         deviceGroup: d.device_group || 'General',
         tags: JSON.parse(d.tags_json || '[]'),
+        unattendedEnabled: Boolean(d.unattended_enabled),
+        servicePrivilege: d.service_privilege || 'Standard',
         cpuUsage: d.cpu_usage,
         memUsage: d.mem_usage,
         diskUsage: d.disk_usage,
@@ -1953,7 +1974,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       res.status(404).json({ error: 'Device not found' });
       return;
     }
-    const { deviceGroup, tags } = req.body || {};
+    const { deviceGroup, tags, unattendedEnabled } = req.body || {};
     const nextGroup =
       typeof deviceGroup === 'string' && deviceGroup.trim()
         ? deviceGroup.trim()
@@ -1961,14 +1982,154 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const nextTags = Array.isArray(tags)
       ? JSON.stringify(tags.map((t) => String(t).trim()).filter(Boolean))
       : existing.tags_json || '[]';
+    const nextUnattended =
+      typeof unattendedEnabled === 'boolean'
+        ? unattendedEnabled
+          ? 1
+          : 0
+        : existing.unattended_enabled || 0;
 
-    db.prepare('UPDATE devices SET device_group = ?, tags_json = ? WHERE id = ? AND organization_id = ?').run(
-      nextGroup,
-      nextTags,
-      existing.id,
+    db.prepare(
+      'UPDATE devices SET device_group = ?, tags_json = ?, unattended_enabled = ? WHERE id = ? AND organization_id = ?'
+    ).run(nextGroup, nextTags, nextUnattended, existing.id, req.auth!.orgId);
+
+    if (typeof unattendedEnabled === 'boolean') {
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        unattendedEnabled ? 'UNATTENDED_ACCESS_ENABLED' : 'UNATTENDED_ACCESS_DISABLED',
+        existing.hostname,
+        'Success'
+      );
+    }
+
+    res.json({
+      id: existing.id,
+      deviceGroup: nextGroup,
+      tags: JSON.parse(nextTags),
+      unattendedEnabled: Boolean(nextUnattended),
+    });
+  });
+
+  // Unattended Background Remote Session Trigger (no user click required if device policy allows)
+  app.post(
+    '/api/devices/:id/unattended-session',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const device = db
+        .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.auth!.orgId) as any;
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      if (!device.unattended_enabled) {
+        res.status(403).json({
+          error: 'Unattended access is disabled for this endpoint. Enable Unattended Access in Device Settings first.',
+        });
+        return;
+      }
+      const sessionId = generateId('UNATT');
+      const payload = {
+        sessionId,
+        targetDeviceId: device.id,
+        hostname: device.hostname,
+        fromUserId: req.auth!.sub,
+        technicianName: req.auth!.name,
+      };
+      realtime.sendToDevice(req.auth!.orgId, device.id, 'remote:unattended_connect', payload);
+      realtime.broadcastToOrg(req.auth!.orgId, 'remote:unattended_connect', payload);
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'UNATTENDED_REMOTE_SESSION_STARTED',
+        device.hostname,
+        'Success',
+        `Session ${sessionId} (${device.service_privilege || 'Standard'})`
+      );
+      res.status(201).json({ ok: true, sessionId, deviceId: device.id, hostname: device.hostname });
+    }
+  );
+
+  // Patch Management Engine (Action1-grade OS & package update tracking + maintenance windows)
+  app.post('/api/devices/patches/report', requireDevice, (req, res) => {
+    const patches = Array.isArray(req.body?.patches) ? req.body.patches : [];
+    const count = replaceDevicePatches(db, req.device!.organization_id, req.device!.id, patches);
+    res.json({ ok: true, recorded: count });
+  });
+
+  app.get(
+    '/api/devices/:id/patches',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      res.json(listDevicePatches(db, req.auth!.orgId, String(req.params.id)));
+    }
+  );
+
+  app.post(
+    '/api/devices/:id/patches/scan',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const device = db
+        .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.auth!.orgId) as any;
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      const cmdId = generateId('CMD');
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO device_commands (id, device_id, organization_id, issued_by_user_id, issued_by_name, command, status, created_at)
+         VALUES (?, ?, ?, ?, ?, '__FIXDESK_SCAN_PATCHES__', 'pending', ?)`
+      ).run(cmdId, device.id, req.auth!.orgId, req.auth!.sub, req.auth!.name, now);
+      writeAudit(req.auth!.orgId, req.auth!.name, 'PATCH_SCAN_QUEUED', device.hostname, 'Success');
+      res.status(201).json({ ok: true, commandId: cmdId });
+    }
+  );
+
+  app.get('/api/patches/summary', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(getFleetPatchSummary(db, req.auth!.orgId));
+  });
+
+  app.get('/api/patches/schedules', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    res.json(listPatchSchedules(db, req.auth!.orgId));
+  });
+
+  app.post('/api/patches/schedules', requireAuth, requireRoles('org_admin'), (req, res) => {
+    const { name, deviceGroup, dayOfWeek, windowStartUtc, autoApproveSeverity, rebootPolicy } =
+      req.body || {};
+    if (!name?.trim()) {
+      res.status(400).json({ error: 'Schedule name is required.' });
+      return;
+    }
+    const created = createPatchSchedule(db, req.auth!.orgId, {
+      name,
+      deviceGroup,
+      dayOfWeek,
+      windowStartUtc,
+      autoApproveSeverity,
+      rebootPolicy,
+    });
+    writeAudit(
+      req.auth!.orgId,
+      req.auth!.name,
+      'PATCH_SCHEDULE_CREATED',
+      `${created.name} (${created.deviceGroup} ${created.dayOfWeek} ${created.windowStartUtc} UTC)`,
+      'Success'
+    );
+    res.status(201).json(created);
+  });
+
+  app.delete('/api/patches/schedules/:id', requireAuth, requireRoles('org_admin'), (req, res) => {
+    db.prepare('DELETE FROM patch_schedules WHERE id = ? AND organization_id = ?').run(
+      req.params.id,
       req.auth!.orgId
     );
-    res.json({ id: existing.id, deviceGroup: nextGroup, tags: JSON.parse(nextTags) });
+    res.json({ ok: true });
   });
 
   app.post(

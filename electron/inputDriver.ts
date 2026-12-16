@@ -22,6 +22,7 @@ export interface InputAction {
   y?: number;
   fromX?: number;
   fromY?: number;
+  displayBounds?: { x: number; y: number; width: number; height: number };
   button?: 'left' | 'right' | 'middle';
   key?: string;
   modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
