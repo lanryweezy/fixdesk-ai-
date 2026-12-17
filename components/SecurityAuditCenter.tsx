@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Card } from './common/Card';
 import { useToast } from '../services/ToastContext';
-import { backend } from '../services/backend';
+import { backend, getActiveApiClient } from '../services/backend';
 import {
   DocumentArrowDownIcon,
   ArrowPathIcon,
@@ -22,9 +22,37 @@ export const SecurityAuditCenter: React.FC<SecurityAuditCenterProps> = ({
   const [filterOutcome, setFilterOutcome] = useState<'All' | 'Success' | 'Failure' | 'Blocked'>(
     'All'
   );
+  // SOC 2 Enterprise Controls & Encrypted Backups
+  const [chainStatus, setChainStatus] = useState<{ valid: boolean; checkedCount: number } | null>(null);
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [totpCodeInput, setTotpCodeInput] = useState('');
+  const [ipAllowlistInput, setIpAllowlistInput] = useState('');
+  const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; createdAt: string }>>([]);
+  const [dbStatus, setDbStatus] = useState<{ activeEngine: string; recommendedMode: string } | null>(null);
+  const [isCreatingBackup, setIsCreatingBackup] = useState(false);
+
+  const loadSoc2State = async () => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    const [chain, sec, bks, db] = await Promise.all([
+      client.verifyAuditChain().catch(() => null),
+      client.getSecurityControls().catch(() => null),
+      client.listEncryptedBackups().catch(() => []),
+      client.getDbStatus().catch(() => null),
+    ]);
+    if (chain) setChainStatus(chain);
+    if (sec) {
+      setTotpEnabled(Boolean(sec.totpEnabled));
+      setIpAllowlistInput((sec.ipAllowlist || []).join(', '));
+    }
+    setBackups(bks || []);
+    if (db) setDbStatus(db);
+  };
 
   useEffect(() => {
     void fetchLogs();
+    void loadSoc2State();
   }, []);
 
   const fetchLogs = async () => {
@@ -114,6 +142,215 @@ export const SecurityAuditCenter: React.FC<SecurityAuditCenterProps> = ({
           </button>
         </div>
       </div>
+
+      {/* SOC 2 Enterprise Security Controls, Audit Hash-Chain & Encrypted Backups */}
+      {backend.isCloudMode() && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                SOC 2 Security · 2FA, Sessions &amp; IP Allowlist
+              </div>
+              {chainStatus && (
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] ${
+                    chainStatus.valid
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                  }`}
+                >
+                  {chainStatus.valid
+                    ? `SHA-256 Chain Valid (${chainStatus.checkedCount})`
+                    : 'Chain Tamper Alert'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!totpEnabled ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const client = getActiveApiClient();
+                    if (!client) return;
+                    const res = await client.setupTotp2fa();
+                    setTotpSetup(res);
+                  }}
+                  className="px-3 py-1.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium"
+                >
+                  Enable TOTP 2FA
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const client = getActiveApiClient();
+                    if (!client) return;
+                    await client.disableTotp2fa();
+                    setTotpEnabled(false);
+                    setTotpSetup(null);
+                    addToast('2FA disabled', 'info');
+                  }}
+                  className="px-3 py-1.5 rounded-md border border-amber-400 text-amber-800 dark:text-amber-300 text-xs font-medium"
+                >
+                  2FA Active (Disable)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const client = getActiveApiClient();
+                  if (!client) return;
+                  const res = await client.revokeAllSessions();
+                  addToast(res.message, 'info');
+                }}
+                className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs font-medium text-[#111113] dark:text-[#F4F4F5]"
+              >
+                Sign Out All Devices
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const client = getActiveApiClient();
+                  if (!client) return;
+                  const c = await client.verifyAuditChain();
+                  setChainStatus(c);
+                  addToast(
+                    c.valid
+                      ? `Verified ${c.checkedCount} SHA-256 hash-chained audit entries`
+                      : `Audit integrity warning at ${c.brokenEntryId}`,
+                    c.valid ? 'success' : 'error'
+                  );
+                }}
+                className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#52525B] dark:text-[#A1A1AA]"
+              >
+                Verify Hash Chain
+              </button>
+            </div>
+
+            {totpSetup && !totpEnabled && (
+              <div className="p-3 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-2 text-xs">
+                <div className="font-mono text-[11px] break-all">
+                  Authenticator Secret: <strong>{totpSetup.secret}</strong>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={totpCodeInput}
+                    onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit code"
+                    className="flex-1 px-2.5 py-1 text-xs font-mono rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const client = getActiveApiClient();
+                      if (!client) return;
+                      try {
+                        await client.verifyTotp2fa(totpCodeInput);
+                        setTotpEnabled(true);
+                        setTotpSetup(null);
+                        setTotpCodeInput('');
+                        addToast('TOTP 2FA enabled for your account', 'success');
+                      } catch (err) {
+                        addToast((err as Error).message, 'error');
+                      }
+                    }}
+                    className="px-3 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium"
+                  >
+                    Confirm 2FA
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <input
+                type="text"
+                value={ipAllowlistInput}
+                onChange={(e) => setIpAllowlistInput(e.target.value)}
+                placeholder="IP allowlist (comma-separated, blank = any IP)"
+                className="flex-1 px-2.5 py-1.5 text-xs font-mono rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const client = getActiveApiClient();
+                  if (!client) return;
+                  try {
+                    await client.updateSecurityControls({
+                      ipAllowlist: ipAllowlistInput
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    });
+                    addToast('IP allowlist policy updated', 'success');
+                  } catch (err) {
+                    addToast((err as Error).message, 'error');
+                  }
+                }}
+                className="px-3 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] text-xs font-medium"
+              >
+                Save IPs
+              </button>
+            </div>
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                Encrypted AES-256-GCM Backups &amp; Database Engine
+              </div>
+              <button
+                type="button"
+                disabled={isCreatingBackup}
+                onClick={async () => {
+                  const client = getActiveApiClient();
+                  if (!client) return;
+                  setIsCreatingBackup(true);
+                  try {
+                    const bk = await client.createEncryptedBackup();
+                    setBackups((prev) => [bk, ...prev]);
+                    addToast(`Encrypted snapshot created: ${bk.filename}`, 'success');
+                  } catch (err) {
+                    addToast((err as Error).message, 'error');
+                  } finally {
+                    setIsCreatingBackup(false);
+                  }
+                }}
+                className="px-3 py-1 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium disabled:opacity-40"
+              >
+                {isCreatingBackup ? 'Encrypting...' : 'Create Encrypted Backup'}
+              </button>
+            </div>
+            {dbStatus && (
+              <div className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                Engine: <strong>{dbStatus.activeEngine}</strong> · {dbStatus.recommendedMode}
+              </div>
+            )}
+            <div className="space-y-1 max-h-24 overflow-y-auto">
+              {backups.length === 0 ? (
+                <div className="text-xs text-[#71717A]">
+                  No local encrypted `.fxbackup` snapshots yet. Click &ldquo;Create Encrypted Backup&rdquo; or enable Litestream R2 replication.
+                </div>
+              ) : (
+                backups.slice(0, 5).map((b) => (
+                  <div
+                    key={b.filename}
+                    className="px-2.5 py-1 rounded bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] flex items-center justify-between font-mono text-[10px]"
+                  >
+                    <span className="truncate">{b.filename}</span>
+                    <span className="text-[#71717A] shrink-0">
+                      {(b.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
 
       {/* Joined 3-Column Metrics Bar */}
       <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E6E5E0] dark:divide-[#26262B]">

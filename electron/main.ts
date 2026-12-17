@@ -31,7 +31,7 @@ import type {
 import { TicketStatus } from '../types';
 import { getAllowedCommands, parseAndValidateCommand, scrubPII } from './commandSecurity';
 import { EndpointAgentSync } from './agentSync';
-import { createInputDriver } from './inputDriver';
+import { createInputDriver, resolveSidecarBinaryPath } from './inputDriver';
 
 const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const AIOPS_COOLDOWN_MS = 15 * 60 * 1000;
@@ -1603,6 +1603,26 @@ ipcMain.handle('show-click-preview', (_event, payload: { x: number; y: number; l
     if (!ring.isDestroyed()) ring.close();
   }, 1000);
   return { ok: true };
+});
+
+// Item #11: Live OS Accessibility / UIA Tree probe via Rust fixdesk-input --ui-tree
+ipcMain.handle('get-ui-tree', async () => {
+  const binPath = resolveSidecarBinaryPath(__dirname);
+  if (!binPath) return { ok: false, elements: [] };
+  return new Promise((resolve) => {
+    execFile(binPath, ['--ui-tree'], { timeout: 6000, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve({ ok: false, elements: [] });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        resolve({ ok: Boolean(parsed.ok), elements: Array.isArray(parsed.elements) ? parsed.elements : [] });
+      } catch {
+        resolve({ ok: false, elements: [] });
+      }
+    });
+  });
 });
 
 ipcMain.handle('input-set-armed', (_event, armed: boolean) => {

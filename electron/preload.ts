@@ -54,6 +54,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   executeInputAction: (action: any) => ipcRenderer.invoke('input-execute', action),
   getDisplays: () => ipcRenderer.invoke('get-displays'),
   setPrivacyCurtain: (enabled: boolean) => ipcRenderer.invoke('set-privacy-curtain', enabled),
+  showClickPreview: (payload: { x: number; y: number; label?: string }) =>
+    ipcRenderer.invoke('show-click-preview', payload),
+  getUiTree: () => ipcRenderer.invoke('get-ui-tree'),
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) =>

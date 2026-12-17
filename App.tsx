@@ -449,6 +449,9 @@ export default function App() {
               setAiOpsPolicy(org.aiOpsPolicy);
               setHasGeminiApiKey(org.hasGeminiApiKey);
             }}
+            onSwitchedWorkspace={(nextSession) => {
+              handleAuthenticated(nextSession);
+            }}
             onRefreshData={async () => {
               await Promise.all([refreshSettings(), refreshTickets()]);
             }}

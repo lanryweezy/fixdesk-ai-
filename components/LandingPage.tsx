@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FixDeskApiClient, getDefaultServerUrl } from '../services/apiClient';
 
 interface LandingPageProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
@@ -66,6 +67,32 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [billingMode, setBillingMode] = useState<'saas' | 'perpetual'>('saas');
   const [annualBilling, setAnnualBilling] = useState(true);
   const [isLaunchingDemo, setIsLaunchingDemo] = useState(false);
+  const [checkoutPlan, setCheckoutPlan] = useState<{ id: string; label: string; price: string } | null>(null);
+  const [checkoutEmail, setCheckoutEmail] = useState('');
+  const [checkoutProvider, setCheckoutProvider] = useState<'paystack' | 'lemonsqueezy'>('paystack');
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutResultUrl, setCheckoutResultUrl] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState('');
+
+  const handleCreateCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutPlan || !checkoutEmail.trim()) return;
+    setCheckoutLoading(true);
+    setCheckoutError('');
+    setCheckoutResultUrl(null);
+    try {
+      const res = await FixDeskApiClient.createCheckoutSession(getDefaultServerUrl(), {
+        provider: checkoutProvider,
+        planId: checkoutPlan.id,
+        email: checkoutEmail.trim(),
+      });
+      setCheckoutResultUrl(res.checkoutUrl);
+    } catch (err) {
+      setCheckoutError((err as Error).message || 'Could not initialize checkout.');
+    } finally {
+      setCheckoutLoading(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-[#111113] font-sans selection:bg-[#111113] selection:text-white">
@@ -596,10 +623,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpenAuth('register')}
-                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#D4D3CE] bg-white text-xs font-medium text-[#111113] hover:border-[#111113] transition-colors"
+                  onClick={() =>
+                    setCheckoutPlan({ id: 'smb_perpetual', label: 'SMB Perpetual (100 endpoints)', price: '$1,499 one-time' })
+                  }
+                  className="mt-8 w-full py-2 px-4 rounded-md border border-[#111113] bg-white text-xs font-medium text-[#111113] hover:bg-[#111113] hover:text-white transition-colors"
                 >
-                  Start self-hosted evaluation
+                  Buy SMB License (Instant Key)
                 </button>
               </div>
 
@@ -631,10 +660,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpenAuth('register')}
+                  onClick={() =>
+                    setCheckoutPlan({ id: 'company_perpetual', label: 'Company Perpetual (500 endpoints)', price: '$4,999 one-time' })
+                  }
                   className="mt-8 w-full py-2 px-4 rounded-md bg-[#111113] text-white text-xs font-medium hover:bg-[#27272A] transition-colors"
                 >
-                  Request Company license
+                  Buy Company License (Instant Key)
                 </button>
               </div>
 
@@ -749,6 +780,100 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </div>
       </footer>
+      {checkoutPlan && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E6E5E0] rounded-lg p-6 max-w-md w-full space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                  Instant License Delivery (FXLIC-...)
+                </div>
+                <h3 className="text-base font-semibold text-[#111113] mt-0.5">
+                  {checkoutPlan.label} — {checkoutPlan.price}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckoutPlan(null);
+                  setCheckoutResultUrl(null);
+                  setCheckoutError('');
+                }}
+                className="text-xs text-[#71717A] hover:text-[#111113]"
+              >
+                Close
+              </button>
+            </div>
+            <form onSubmit={handleCreateCheckout} className="space-y-3">
+              <div>
+                <label className="block font-mono text-[10px] uppercase text-[#71717A] mb-1">
+                  Delivery Email (signed FXLIC key sent here automatically)
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={checkoutEmail}
+                  onChange={(e) => setCheckoutEmail(e.target.value)}
+                  placeholder="it-admin@company.com"
+                  className="w-full px-3 py-2 text-xs rounded-md border border-[#DFDFDA] bg-[#FAF9F7] outline-none focus:border-[#111113]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCheckoutProvider('paystack')}
+                  className={`py-2 px-3 rounded-md text-xs font-medium border ${
+                    checkoutProvider === 'paystack'
+                      ? 'bg-[#111113] text-white border-[#111113]'
+                      : 'bg-white text-[#3F3F46] border-[#DFDFDA]'
+                  }`}
+                >
+                  Paystack (NGN / Card)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCheckoutProvider('lemonsqueezy')}
+                  className={`py-2 px-3 rounded-md text-xs font-medium border ${
+                    checkoutProvider === 'lemonsqueezy'
+                      ? 'bg-[#111113] text-white border-[#111113]'
+                      : 'bg-white text-[#3F3F46] border-[#DFDFDA]'
+                  }`}
+                >
+                  LemonSqueezy (USD / Global)
+                </button>
+              </div>
+              {checkoutError && (
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2">
+                  {checkoutError}
+                </div>
+              )}
+              {checkoutResultUrl ? (
+                <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 space-y-2 text-xs">
+                  <div className="font-medium text-emerald-900">
+                    Checkout session ready. Complete payment to receive your signed FXLIC-... key automatically:
+                  </div>
+                  <a
+                    href={checkoutResultUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block w-full text-center py-2 px-3 rounded bg-[#111113] text-white font-medium hover:opacity-90"
+                  >
+                    Proceed to {checkoutProvider === 'paystack' ? 'Paystack' : 'LemonSqueezy'} Checkout &rarr;
+                  </a>
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={checkoutLoading}
+                  className="w-full py-2.5 rounded-md bg-[#111113] text-white text-xs font-medium hover:bg-[#27272A] disabled:opacity-50"
+                >
+                  {checkoutLoading ? 'Preparing checkout...' : 'Continue to Payment'}
+                </button>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -96,6 +96,11 @@ export interface ElectronApi {
     }>
   >;
   setPrivacyCurtain?: (enabled: boolean) => Promise<{ enabled: boolean; monitors: number }>;
+  showClickPreview?: (payload: { x: number; y: number; label?: string }) => Promise<{ ok: boolean }>;
+  getUiTree?: () => Promise<{
+    ok: boolean;
+    elements: Array<{ name: string; controlType: string; x: number; y: number; width: number; height: number }>;
+  }>;
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) => Promise<string>;

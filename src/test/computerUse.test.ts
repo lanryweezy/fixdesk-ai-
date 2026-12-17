@@ -9,6 +9,7 @@ import {
   computeZoomCropBox,
   detectStuckTrajectory,
   projectLocalCropToGlobal,
+  proposeComputerUseStep,
 } from '../../server/src/computerUse';
 
 describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', () => {
@@ -214,5 +215,78 @@ describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', 
       await srv.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('Computer-Use 3.0: prioritizes interactive UIA controls, expands synonyms, auto-types into Edit fields, and replays saved org recipes', async () => {
+    // 1. Prefers Button over passive Text label + expands synonyms ("turn off" -> "Disconnect")
+    const uiaClick = await proposeComputerUseStep(null, {
+      goal: 'Turn off WireGuard tunnel',
+      platform: 'win32',
+      uiTree: [
+        { name: 'WireGuard Status: Disconnect', controlType: 'Text', x: 0.1, y: 0.1, width: 0.2, height: 0.04 },
+        { name: 'Disconnect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.1, height: 0.05 },
+      ],
+    });
+    expect(uiaClick.providerUsed).toBe('os-uia-tree');
+    expect(uiaClick.action).toBe('click');
+    expect(uiaClick.x).toBeCloseTo(0.65, 2);
+    expect(uiaClick.y).toBeCloseTo(0.725, 2);
+
+    // 2. Auto-types quoted text into matching Edit control with pressEnter
+    const uiaType = await proposeComputerUseStep(null, {
+      goal: 'Type "vpn.acme.com" into Server Address and press enter',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Server Address', controlType: 'Text', x: 0.2, y: 0.3, width: 0.1, height: 0.03 },
+        { name: 'Server Address', controlType: 'Edit', x: 0.35, y: 0.3, width: 0.3, height: 0.04 },
+      ],
+    });
+    expect(uiaType.providerUsed).toBe('os-uia-tree');
+    expect(uiaType.action).toBe('type');
+    expect(uiaType.text).toBe('vpn.acme.com');
+    expect(uiaType.pressEnter).toBe(true);
+    expect(uiaType.x).toBeCloseTo(0.5, 2);
+    expect(uiaType.y).toBeCloseTo(0.32, 2);
+
+    // 3. Replays saved organization recipe step-by-step and finishes with "done"
+    const recipes = [
+      {
+        id: 'RCP-OUTLOOK-1',
+        name: 'Disable Outlook Work Offline',
+        goalPattern: 'disable outlook work offline',
+        platform: 'win32',
+        steps: [
+          { type: 'click', label: 'Send/Receive Tab', x: 0.28, y: 0.06 },
+          { type: 'click', label: 'Work Offline Toggle', x: 0.72, y: 0.12 },
+        ],
+      },
+    ];
+    const r1 = await proposeComputerUseStep(null, {
+      goal: 'Please disable Outlook Work Offline mode',
+      platform: 'win32',
+      savedRecipes: recipes,
+      stepHistory: [],
+    });
+    expect(r1.providerUsed).toBe('org-recipe:RCP-OUTLOOK-1');
+    expect(r1.x).toBeCloseTo(0.28, 2);
+
+    const r2 = await proposeComputerUseStep(null, {
+      goal: 'Please disable Outlook Work Offline mode',
+      platform: 'win32',
+      savedRecipes: recipes,
+      stepHistory: [{ action: 'click', x: 0.28, y: 0.06, decision: 'approved' }],
+    });
+    expect(r2.x).toBeCloseTo(0.72, 2);
+
+    const rDone = await proposeComputerUseStep(null, {
+      goal: 'Please disable Outlook Work Offline mode',
+      platform: 'win32',
+      savedRecipes: recipes,
+      stepHistory: [
+        { action: 'click', x: 0.28, y: 0.06, decision: 'approved' },
+        { action: 'click', x: 0.72, y: 0.12, decision: 'approved' },
+      ],
+    });
+    expect(rDone.action).toBe('done');
   });
 });

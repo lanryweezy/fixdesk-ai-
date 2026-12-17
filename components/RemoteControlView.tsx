@@ -214,6 +214,12 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [orgDevices, setOrgDevices] = useState<ManagedDevice[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [isRunningPlaybook, setIsRunningPlaybook] = useState(false);
+  const [subTasks, setSubTasks] = useState<
+    Array<{ id: string; title: string; actionHint: string; checkpoint: string; status: 'pending' | 'completed' }>
+  >([]);
+  const [isDecomposing, setIsDecomposing] = useState(false);
+  const [savedRecipes, setSavedRecipes] = useState<Array<{ id: string; name: string; goalPattern: string; steps: any[] }>>([]);
+  const uiTreeResolverRef = useRef<((elements: any[]) => void) | null>(null);
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -268,6 +274,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           setSelectedDeviceId(onlineFirst.id);
         }
       })
+      .catch(() => {});
+    apiClient
+      .listComputerUseRecipes()
+      .then(setSavedRecipes)
       .catch(() => {});
   }, [apiClient, isCopilotOpen, selectedDeviceId]);
 
@@ -375,6 +385,14 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         try {
           const msg = JSON.parse(String(raw));
           if (fileReceiverRef.current.handleMessage(msg, upsertFileTransfer)) {
+            return;
+          }
+          if (msg.channel === 'ui-tree-response' && Array.isArray(msg.payload?.elements)) {
+            if (uiTreeResolverRef.current) {
+              const fn = uiTreeResolverRef.current;
+              uiTreeResolverRef.current = null;
+              fn(msg.payload.elements);
+            }
             return;
           }
           if (msg.channel === 'displays-list' && Array.isArray(msg.payload?.displays)) {
@@ -866,6 +884,21 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       setPendingProposal(null);
       try {
         const screenshotBase64 = captureGridAnnotatedFrame();
+        // Item #11: Probe live remote OS Accessibility / UIA tree over WebRTC (1.2s fast timeout)
+        let uiTree: any[] | undefined;
+        if (peerRef.current && isConnected) {
+          uiTree = await new Promise<any[] | undefined>((resolve) => {
+            const t = window.setTimeout(() => {
+              uiTreeResolverRef.current = null;
+              resolve(undefined);
+            }, 1200);
+            uiTreeResolverRef.current = (els) => {
+              window.clearTimeout(t);
+              resolve(els.length > 0 ? els : undefined);
+            };
+            sendCommand('request-ui-tree', { requestId: `UIA-${Date.now()}` });
+          });
+        }
         const history = overrideLog || copilotLog;
         const vid = videoRef.current;
         const proposal = await apiClient.proposeComputerUseStep({
@@ -891,6 +924,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             vid?.videoWidth && vid?.videoHeight
               ? { width: vid.videoWidth, height: vid.videoHeight }
               : undefined,
+          uiTree,
           sessionId: copilotSessionId,
           ticketId,
         });
@@ -989,6 +1023,15 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       const beforeLuma = captureLuminanceFingerprint(videoRef.current);
 
       let summary = '';
+      // Item #14: Show 550ms blue pre-click ring on remote employee screen before spatial clicks
+      if (
+        ['click', 'double_click', 'right_click'].includes(p.action) &&
+        typeof p.x === 'number' &&
+        typeof p.y === 'number'
+      ) {
+        sendCommand('click-preview', { x: p.x, y: p.y, label: p.targetLabel });
+        await new Promise((r) => setTimeout(r, 550));
+      }
       if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
         sendCommand('robot-input-action', { type: 'click', button: 'left', x: p.x, y: p.y });
         summary = `CLICK (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
@@ -1640,7 +1683,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     </button>
                   ))}
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-1.5">
                   <button
                     type="button"
                     disabled={!copilotGoal.trim() || isPlanningStep || isVerifyingAction}
@@ -1648,7 +1691,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                       setAutoStepsRun(0);
                       void handlePlanCopilotStep(undefined, undefined, copilotMode === 'guided_auto');
                     }}
-                    className="flex-1 py-1.5 px-3 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                    className="flex-1 py-1.5 px-2.5 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
                   >
                     {isPlanningStep
                       ? 'Analyzing frame...'
@@ -1657,6 +1700,26 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                       : copilotMode === 'guided_auto'
                       ? 'Start Guided Auto-Run'
                       : 'Capture & Plan Next Step'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!copilotGoal.trim() || isDecomposing}
+                    onClick={async () => {
+                      if (!apiClient || !copilotGoal.trim()) return;
+                      setIsDecomposing(true);
+                      try {
+                        const res = await apiClient.decomposeComputerUseGoal(copilotGoal.trim(), copilotPlatform);
+                        setSubTasks(res.subTasks);
+                      } catch (err) {
+                        addToast((err as Error).message, 'error');
+                      } finally {
+                        setIsDecomposing(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#111113] dark:text-[#F4F4F5] hover:bg-[#FAF9F7] dark:hover:bg-[#1D1D21] disabled:opacity-40"
+                    title="Break complex goal into checkpointed sub-tasks"
+                  >
+                    {isDecomposing ? '...' : 'Plan'}
                   </button>
                   {copilotLog.length > 0 && (
                     <button
@@ -1667,14 +1730,48 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                         setPendingProposal(null);
                         setLastScreenDiffPct(undefined);
                         setAutoStepsRun(0);
+                        setSubTasks([]);
                       }}
-                      className="px-2.5 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white"
+                      className="px-2 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] text-xs text-[#71717A] hover:text-[#111113] dark:hover:text-white"
                       title="Reset trajectory"
                     >
                       Clear
                     </button>
                   )}
                 </div>
+
+                {/* Item #13: Sub-Task Goal Checklist */}
+                {subTasks.length > 0 && (
+                  <div className="p-2.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                      Sub-Task Plan ({subTasks.filter((s) => s.status === 'completed').length}/{subTasks.length})
+                    </div>
+                    {subTasks.map((st) => (
+                      <label key={st.id} className="flex items-start gap-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={st.status === 'completed'}
+                          onChange={() =>
+                            setSubTasks((prev) =>
+                              prev.map((item) =>
+                                item.id === st.id
+                                  ? { ...item, status: item.status === 'completed' ? 'pending' : 'completed' }
+                                  : item
+                              )
+                            )
+                          }
+                          className="mt-0.5 accent-[#111113]"
+                        />
+                        <div className="min-w-0">
+                          <div className={st.status === 'completed' ? 'line-through text-[#71717A]' : 'text-[#111113] dark:text-[#F4F4F5] font-medium'}>
+                            {st.title}
+                          </div>
+                          <div className="text-[10px] text-[#71717A]">{st.checkpoint}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Active Proposal Inspector */}
@@ -1812,15 +1909,45 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 </div>
               )}
 
-              {/* Verified Execution Trajectory Log */}
+              {/* Verified Execution Trajectory Log + Save Reusable AI Recipe (Item #12) */}
               {copilotLog.length > 0 && (
                 <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
                     <span>Trajectory ({copilotLog.length})</span>
-                    {typeof lastScreenDiffPct === 'number' && (
-                      <span>Last UI Delta: {lastScreenDiffPct}%</span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!apiClient || copilotLog.length === 0) return;
+                        try {
+                          const created = await apiClient.createComputerUseRecipe({
+                            name: copilotGoal.trim().slice(0, 60) || 'Saved AI Workflow',
+                            goalPattern: copilotGoal.trim() || 'desktop workflow',
+                            platform: copilotPlatform,
+                            steps: copilotLog.map((l) => ({
+                              type: l.action,
+                              label: l.targetLabel || l.summary,
+                              x: l.x,
+                              y: l.y,
+                              key: l.key,
+                              text: l.text,
+                            })),
+                          });
+                          setSavedRecipes((prev) => [created, ...prev]);
+                          addToast(`Saved reusable AI recipe "${created.name}"`, 'success');
+                        } catch (err) {
+                          addToast((err as Error).message, 'error');
+                        }
+                      }}
+                      className="text-[#111113] dark:text-white underline normal-case font-sans font-medium"
+                    >
+                      Save as AI Recipe
+                    </button>
                   </div>
+                  {typeof lastScreenDiffPct === 'number' && (
+                    <div className="text-[10px] font-mono text-[#71717A]">
+                      Last UI Delta: {lastScreenDiffPct}%
+                    </div>
+                  )}
                   <div className="space-y-1 max-h-44 overflow-y-auto">
                     {copilotLog.map((s, i) => (
                       <div
@@ -1836,6 +1963,29 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                           </span>
                         </div>
                       </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {savedRecipes.length > 0 && (
+                <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Saved AI Recipes ({savedRecipes.length})
+                  </div>
+                  <div className="space-y-1 max-h-28 overflow-y-auto">
+                    {savedRecipes.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setCopilotGoal(r.goalPattern)}
+                        className="w-full text-left px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] hover:border-[#111113] dark:hover:border-white text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">{r.name}</span>
+                        <span className="font-mono text-[10px] text-[#71717A] shrink-0">
+                          {r.steps.length} steps
+                        </span>
+                      </button>
                     ))}
                   </div>
                 </div>

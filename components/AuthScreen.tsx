@@ -24,6 +24,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [requires2fa, setRequires2fa] = useState(false);
   const [resetToken, setResetToken] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -62,7 +64,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setMode('login');
         return;
       }
-      const session =
+      const result =
         mode === 'register'
           ? await FixDeskApiClient.register(serverUrl, {
               organizationName,
@@ -70,8 +72,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               email,
               password,
             })
-          : await FixDeskApiClient.login(serverUrl, { email, password });
-      onAuthenticated(session);
+          : await FixDeskApiClient.login(serverUrl, {
+              email,
+              password,
+              totpCode: requires2fa ? totpCode.trim() : undefined,
+            });
+      if ('requires2fa' in result && result.requires2fa) {
+        setRequires2fa(true);
+        setNotice('Enter the 6-digit code from your authenticator app to complete sign-in.');
+        return;
+      }
+      onAuthenticated(result as AuthSession);
     } catch (err) {
       setError((err as Error).message || 'Authentication failed');
     } finally {
@@ -275,6 +286,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
                   className={inputClass}
+                />
+              </div>
+            )}
+
+            {mode === 'login' && requires2fa && (
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A] mb-1">
+                  2FA Authenticator Code
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className={`${inputClass} font-mono tracking-[0.25em] text-center`}
                 />
               </div>
             )}

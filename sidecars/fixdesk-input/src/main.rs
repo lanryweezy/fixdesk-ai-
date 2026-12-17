@@ -483,44 +483,77 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
     }
 }
 
-fn dump_os_ui_tree() -> Vec<serde_json::Value> {
+fn dump_os_ui_tree(display_w: i32, display_h: i32) -> Vec<serde_json::Value> {
+    let sw = display_w.max(1);
+    let sh = display_h.max(1);
     if cfg!(target_os = "windows") {
-        let ps = r#"
-Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes;
-$root = [System.Windows.Automation.AutomationElement]::FocusedElement;
-if ($null -eq $root) { $root = [System.Windows.Automation.AutomationElement]::RootElement }
-$walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker;
-$win = $root;
-while ($win -ne $null -and $win.Current.ControlType.Id -ne 50032 -and $win.Current.ControlType.Id -ne 50033) {
-  $parent = $walk.GetParent($win);
-  if ($parent -eq $null -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
-  $win = $parent;
-}
-$cond = [System.Windows.Automation.Condition]::TrueCondition;
-$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond);
-$sw = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width;
-$sh = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height;
-if (-not $sw) { $sw = 1920 }; if (-not $sh) { $sh = 1080 };
-$out = @();
-for ($i = 0; $i -lt [Math]::Min($all.Count, 80); $i++) {
-  $el = $all.Item($i);
-  $name = $el.Current.Name;
-  $r = $el.Current.BoundingRectangle;
-  if ($name -and $r.Width -gt 4 -and $r.Height -gt 4 -and -not [double]::IsInfinity($r.X)) {
-    $out += [PSCustomObject]@{
-      name = $name;
-      controlType = $el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','';
-      x = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.X / $sw)), 4);
-      y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.Y / $sh)), 4);
-      width = [Math]::Round([Math]::Min(1, $r.Width / $sw), 4);
-      height = [Math]::Round([Math]::Min(1, $r.Height / $sh), 4);
-    }
-  }
-}
-$out | ConvertTo-Json -Compress
-"#;
+        let ps = format!(
+            r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$sw = {sw}; $sh = {sh};
+$hwnd = [Win32FG]::GetForegroundWindow()
+$win = $null
+if ($hwnd -ne [IntPtr]::Zero) {{
+  try {{ $win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd) }} catch {{}}
+}}
+if ($null -eq $win) {{
+  try {{
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    for ($k = 0; $k -lt $kids.Count; $k++) {{
+      $c = $kids.Item($k)
+      if ($c.Current.Name -and -not $c.Current.IsOffscreen) {{ $win = $c; break }}
+    }}
+  }} catch {{}}
+}}
+if ($null -eq $win) {{ Write-Output '[]'; exit 0 }}
+$ctProp = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
+$types = @(
+  [System.Windows.Automation.ControlType]::Button,
+  [System.Windows.Automation.ControlType]::Edit,
+  [System.Windows.Automation.ControlType]::CheckBox,
+  [System.Windows.Automation.ControlType]::RadioButton,
+  [System.Windows.Automation.ControlType]::ComboBox,
+  [System.Windows.Automation.ControlType]::MenuItem,
+  [System.Windows.Automation.ControlType]::TabItem,
+  [System.Windows.Automation.ControlType]::Hyperlink,
+  [System.Windows.Automation.ControlType]::ListItem,
+  [System.Windows.Automation.ControlType]::TreeItem,
+  [System.Windows.Automation.ControlType]::Slider,
+  [System.Windows.Automation.ControlType]::Text
+)
+$conds = @()
+foreach ($t in $types) {{ $conds += New-Object System.Windows.Automation.PropertyCondition($ctProp, $t) }}
+$filter = New-Object System.Windows.Automation.OrCondition($conds)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $filter)
+$out = @()
+for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    if ($el.Current.IsOffscreen) {{ continue }}
+    $name = $el.Current.Name
+    if (-not $name) {{ $name = $el.Current.AutomationId }}
+    $r = $el.Current.BoundingRectangle
+    if ($name -and $r.Width -gt 4 -and $r.Height -gt 4 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X)) {{
+      $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','')
+      $out += [PSCustomObject]@{{
+        name = $name.Substring(0, [Math]::Min($name.Length, 90))
+        controlType = $ct
+        x = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.X / $sw)), 4)
+        y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.Y / $sh)), 4)
+        width = [Math]::Round([Math]::Min(1, $r.Width / $sw), 4)
+        height = [Math]::Round([Math]::Min(1, $r.Height / $sh), 4)
+      }}
+    }}
+  }} catch {{}}
+}}
+if ($out.Count -eq 0) {{ Write-Output '[]' }} else {{ ConvertTo-Json -InputObject @($out) -Compress }}
+"#
+        );
         if let Ok(output) = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps])
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .output()
         {
             let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -529,6 +562,49 @@ $out | ConvertTo-Json -Compress
                     return arr.clone();
                 } else if val.is_object() {
                     return vec![val];
+                }
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        let jxa = format!(
+            r#"
+const se = Application('System Events');
+const front = se.applicationProcesses.whose({{ frontmost: true }})[0];
+const out = [];
+if (front && front.windows.length > 0) {{
+  const elems = front.windows[0].entireContents();
+  for (let i = 0; i < elems.length && out.length < 160; i++) {{
+    try {{
+      const e = elems[i];
+      const role = String(e.role() || '');
+      const title = String(e.name() || e.title() || e.description() || '').trim();
+      if (!title) continue;
+      const pos = e.position();
+      const sz = e.size();
+      if (sz[0] > 4 && sz[1] > 4) {{
+        out.push({{
+          name: title.slice(0, 90),
+          controlType: role.replace(/^AX/, ''),
+          x: Math.round(Math.max(0, Math.min(1, pos[0] / {sw})) * 10000) / 10000,
+          y: Math.round(Math.max(0, Math.min(1, pos[1] / {sh})) * 10000) / 10000,
+          width: Math.round(Math.min(1, sz[0] / {sw}) * 10000) / 10000,
+          height: Math.round(Math.min(1, sz[1] / {sh}) * 10000) / 10000
+        }});
+      }}
+    }} catch (_) {{}}
+  }}
+}}
+JSON.stringify(out);
+"#
+        );
+        if let Ok(output) = std::process::Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", &jxa])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(arr) = val.as_array() {
+                    return arr.clone();
                 }
             }
         }
@@ -543,21 +619,6 @@ fn main() {
     let check = args.iter().any(|a| a == "--check");
     let ui_tree = args.iter().any(|a| a == "--ui-tree");
 
-    if ui_tree {
-        // Item #11: Read native OS Accessibility / Windows UI Automation elements in normalized [0..1] coords
-        let elements = dump_os_ui_tree();
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "ok": true,
-                "platform": std::env::consts::OS,
-                "elements": elements
-            }))
-            .unwrap_or_default()
-        );
-        return;
-    }
-
     let mut enigo = match Enigo::new(&Settings::default()) {
         Ok(instance) => instance,
         Err(err) => {
@@ -566,6 +627,24 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    if ui_tree {
+        // Item #11: Read native OS Accessibility / Windows UI Automation elements in normalized [0..1] coords
+        let (dw, dh) = enigo.main_display().unwrap_or((1920, 1080));
+        let elements = dump_os_ui_tree(dw, dh);
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "display": [dw, dh],
+                "count": elements.len(),
+                "elements": elements
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
 
     if check {
         let resp = execute_action(

@@ -556,6 +556,46 @@ export async function decomposeComputerUseGoal(
   return { goal: params.goal, subTasks, providerUsed: 'builtin' };
 }
 
+export interface SavedRecipeMatchInput {
+  id: string;
+  name: string;
+  goalPattern: string;
+  platform: string;
+  steps: Array<{
+    type: string;
+    label?: string;
+    x?: number;
+    y?: number;
+    key?: string;
+    text?: string;
+  }>;
+}
+
+const UI_SYNONYMS: Record<string, string[]> = {
+  disconnect: ['disconnect', 'stop', 'turn off', 'off', 'disable', 'deactivate', 'sign out', 'logout', 'leave'],
+  connect: ['connect', 'start', 'turn on', 'enable', 'activate', 'join', 'reconnect'],
+  login: ['login', 'sign in', 'log in', 'authenticate', 'next', 'continue'],
+  search: ['search', 'find', 'filter', 'query', 'address'],
+  settings: ['settings', 'preferences', 'options', 'configure', 'properties'],
+  save: ['save', 'apply', 'ok', 'confirm', 'submit', 'done'],
+  close: ['close', 'dismiss', 'cancel', 'exit'],
+  restart: ['restart', 'reboot', 'reload', 'refresh', 'reset'],
+};
+
+const INTERACTIVE_CONTROL_TYPES = new Set([
+  'button',
+  'edit',
+  'checkbox',
+  'menuitem',
+  'tabitem',
+  'hyperlink',
+  'combobox',
+  'radiobutton',
+  'listitem',
+  'toggleswitch',
+  'splitbutton',
+]);
+
 export async function proposeComputerUseStep(
   configOrKey: AiProviderConfig | string | null,
   params: {
@@ -568,6 +608,7 @@ export async function proposeComputerUseStep(
     lastScreenDiffPct?: number;
     screenResolution?: { width: number; height: number };
     uiTree?: UiTreeElement[];
+    savedRecipes?: SavedRecipeMatchInput[];
   }
 ): Promise<ComputerUseProposal> {
   const config = normalizeAiConfig(configOrKey);
@@ -575,31 +616,126 @@ export async function proposeComputerUseStep(
   const previousSteps = Array.isArray(params.previousSteps) ? params.previousSteps : [];
   const stuck = detectStuckTrajectory(stepHistory);
 
-  // Item #11: Direct OS UI Automation / Accessibility Tree Exact Grounding (99.9% click accuracy)
+  // Computer-Use 3.0 — Stage 0: Saved Organization Recipe Auto-Replay (100% repeatable human-recorded workflows)
+  if (Array.isArray(params.savedRecipes) && params.savedRecipes.length > 0 && !stuck.isStuck) {
+    const goalLower = params.goal.toLowerCase();
+    const matchedRecipe = params.savedRecipes.find((r) => {
+      if (r.platform && r.platform !== params.platform) return false;
+      const patternTokens = r.goalPattern
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 3);
+      if (patternTokens.length === 0) return false;
+      const hits = patternTokens.filter((w) => goalLower.includes(w)).length;
+      return hits / patternTokens.length >= 0.6;
+    });
+    if (matchedRecipe && matchedRecipe.steps.length > 0) {
+      const nextStepIdx = stepHistory.length;
+      if (nextStepIdx < matchedRecipe.steps.length) {
+        const recStep = matchedRecipe.steps[nextStepIdx];
+        const validRecActions: ComputerUseActionType[] = [
+          'click',
+          'double_click',
+          'right_click',
+          'type',
+          'key',
+          'hotkey',
+          'scroll',
+          'wait',
+          'run_playbook',
+        ];
+        const act: ComputerUseActionType = validRecActions.includes(recStep.type as any)
+          ? (recStep.type as ComputerUseActionType)
+          : 'click';
+        return assessComputerUseRisk({
+          action: act,
+          x: typeof recStep.x === 'number' ? clamp01(recStep.x) : undefined,
+          y: typeof recStep.y === 'number' ? clamp01(recStep.y) : undefined,
+          text: recStep.text,
+          key: recStep.key,
+          targetLabel: `${recStep.label || `Step ${nextStepIdx + 1}`} (Recipe: ${matchedRecipe.name})`,
+          expectedOutcome: `Replays verified step ${nextStepIdx + 1}/${matchedRecipe.steps.length} from org recipe "${matchedRecipe.name}".`,
+          confidence: 0.96,
+          reasoning: `Matched saved organization Computer-Use recipe "${matchedRecipe.name}" (${matchedRecipe.id}), executing step ${nextStepIdx + 1} of ${matchedRecipe.steps.length}.`,
+          providerUsed: `org-recipe:${matchedRecipe.id}`,
+        });
+      } else {
+        return assessComputerUseRisk({
+          action: 'done',
+          targetLabel: matchedRecipe.name,
+          expectedOutcome: 'All recorded recipe steps have been completed.',
+          confidence: 0.95,
+          reasoning: `Completed all ${matchedRecipe.steps.length} step(s) from organization recipe "${matchedRecipe.name}".`,
+          providerUsed: `org-recipe:${matchedRecipe.id}`,
+        });
+      }
+    }
+  }
+
+  // Computer-Use 3.0 — Stage 1: Native OS UI Automation (UIA) / Accessibility Tree Grounding (control-type weighted + auto-type)
   if (Array.isArray(params.uiTree) && params.uiTree.length > 0) {
-    const goalWords = params.goal
+    const typeQuoteMatch = params.goal.match(/(?:type|enter|write)\s+["']([^"']+)["']/i);
+    const wantsType = Boolean(typeQuoteMatch);
+    const textToType = typeQuoteMatch?.[1];
+    const cleanGoalForMatch = wantsType
+      ? params.goal.replace(/(?:type|enter|write)\s+["'][^"']+["']/i, '')
+      : params.goal;
+    const rawWords = cleanGoalForMatch
       .toLowerCase()
       .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 3 && !['click', 'the', 'button', 'open', 'turn', 'mode'].includes(w));
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !['click', 'the', 'button', 'open', 'turn', 'mode', 'into', 'field', 'box', 'type', 'enter', 'press'].includes(w)
+      );
+
+    const expandedSets = rawWords.map((w) => {
+      for (const group of Object.values(UI_SYNONYMS)) {
+        if (group.includes(w)) return group;
+      }
+      return [w];
+    });
+
     const scored = params.uiTree
       .map((el) => {
         const elName = (el.name || '').toLowerCase();
-        const hits = goalWords.filter((w) => elName.includes(w)).length;
-        return { el, score: hits > 0 ? hits / Math.max(1, goalWords.length) : 0 };
+        const ctLower = (el.controlType || '').toLowerCase();
+        if (!elName || el.width <= 0 || el.height <= 0) return { el, score: 0 };
+        const hits = expandedSets.filter((syns) => syns.some((s) => elName.includes(s))).length;
+        if (hits === 0) return { el, score: 0 };
+        const baseScore = hits / Math.max(1, expandedSets.length);
+        const interactiveBoost = INTERACTIVE_CONTROL_TYPES.has(ctLower) ? 1.5 : 0.85;
+        const editBoost = wantsType && (ctLower === 'edit' || ctLower === 'combobox') ? 1.4 : 1.0;
+        return { el, score: baseScore * interactiveBoost * editBoost };
       })
       .sort((a, b) => b.score - a.score);
+
     const best = scored[0];
-    if (best && best.score >= 0.45 && best.el.width > 0 && best.el.height > 0) {
+    if (best && best.score >= 0.55) {
       const cx = Number(clamp01(best.el.x + best.el.width / 2).toFixed(4));
       const cy = Number(clamp01(best.el.y + best.el.height / 2).toFixed(4));
-      const alreadyClicked = stepHistory.some(
+      const alreadyTargeted = stepHistory.some(
         (s) =>
-          s.action === 'click' &&
           typeof s.x === 'number' &&
           typeof s.y === 'number' &&
-          Math.hypot(s.x - cx, s.y - cy) < 0.02
+          Math.hypot(s.x - cx, s.y - cy) < 0.02 &&
+          s.action === (wantsType ? 'type' : 'click')
       );
-      if (!alreadyClicked) {
+      if (!alreadyTargeted) {
+        if (wantsType && textToType) {
+          return assessComputerUseRisk({
+            action: 'type',
+            x: cx,
+            y: cy,
+            text: textToType,
+            pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(params.goal),
+            targetLabel: `${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
+            expectedOutcome: `Focuses "${best.el.name}" input box and types "${textToType}".`,
+            confidence: 0.97,
+            reasoning: `Matched native OS Accessibility input "${best.el.name}" (${best.el.controlType}) via --ui-tree at exact center (${cx}, ${cy}) to click-to-focus and type text.`,
+            providerUsed: 'os-uia-tree',
+          });
+        }
         return assessComputerUseRisk({
           action: 'click',
           x: cx,

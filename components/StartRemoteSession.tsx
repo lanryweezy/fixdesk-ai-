@@ -248,6 +248,29 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
               return;
             }
 
+            if (command.channel === 'click-preview' && typeof command.payload?.x === 'number') {
+              await window.electronAPI?.showClickPreview?.({
+                x: command.payload.x,
+                y: command.payload.y,
+                label: command.payload.label,
+              });
+              return;
+            }
+
+            if (command.channel === 'request-ui-tree') {
+              const tree = (await window.electronAPI?.getUiTree?.().catch(() => null)) || {
+                ok: false,
+                elements: [],
+              };
+              peerRef.current?.send(
+                JSON.stringify({
+                  channel: 'ui-tree-response',
+                  payload: { requestId: command.payload?.requestId, elements: tree.elements || [] },
+                })
+              );
+              return;
+            }
+
             if (command.channel === 'switch-display' && command.payload?.sourceId) {
               const nextSrcId = String(command.payload.sourceId);
               const matched = screenSources.find((s) => s.id === nextSrcId);

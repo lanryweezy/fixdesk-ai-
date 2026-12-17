@@ -1094,7 +1094,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       finalPriority,
       finalSentiment,
       resolution || null,
-      computeSlaDeadline(finalPriority),
+      computeCustomSlaDeadline(db, orgId, finalPriority),
       JSON.stringify(Array.isArray(logs) ? logs : []),
       JSON.stringify(Array.isArray(attachments) ? attachments : []),
       now,
@@ -1994,9 +1994,30 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       loggedInUser,
       ipAddress,
       servicePrivilege,
+      autoHealEvents,
     } = req.body || {};
     const now = new Date().toISOString();
     const device = req.device!;
+
+    if (Array.isArray(autoHealEvents) && autoHealEvents.length > 0) {
+      for (const ev of autoHealEvents.slice(0, 5)) {
+        const msg = String(ev?.action || ev?.type || 'Proactive AIOps anomaly detected');
+        writeAudit(
+          device.organization_id,
+          'FixDesk Agent (AIOps)',
+          'PROACTIVE_AIOPS_ANOMALY',
+          device.hostname,
+          'Success',
+          msg
+        );
+      }
+      realtime.broadcastToOrg(
+        device.organization_id,
+        'device:auto_heal',
+        { deviceId: device.id, hostname: device.hostname, events: autoHealEvents, timestamp: now },
+        ['technician', 'org_admin']
+      );
+    }
 
     db.prepare(
       `UPDATE devices
@@ -2616,6 +2637,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
             ? { width: screenResolution.width, height: screenResolution.height }
             : undefined,
         uiTree: Array.isArray(uiTree) ? uiTree : undefined,
+        savedRecipes: listComputerUseRecipes(db, req.auth!.orgId),
       });
 
       const stepId = generateId('CUSTEP');

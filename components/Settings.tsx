@@ -4,13 +4,14 @@ import { SunIcon, MoonIcon, SpinnerIcon } from './icons/Icons';
 import { useToast } from '../services/ToastContext';
 import { TeamDeployment } from './TeamDeployment';
 import { EnterpriseIntegrations } from './EnterpriseIntegrations';
-import type {
+import { EnterpriseOperationsPanel } from './EnterpriseOperationsPanel';
+import {
   FixDeskApiClient,
-  AuthSession,
-  AuthOrganization,
-  AiProviderType,
-  AiBenchmarkReport,
-  LicenseStatus,
+  type AuthSession,
+  type AuthOrganization,
+  type AiProviderType,
+  type AiBenchmarkReport,
+  type LicenseStatus,
 } from '../services/apiClient';
 
 interface SettingsProps {
@@ -27,10 +28,11 @@ interface SettingsProps {
   apiClient?: FixDeskApiClient | null;
   authSession?: AuthSession | null;
   onOrganizationUpdated?: (org: AuthOrganization) => void;
+  onSwitchedWorkspace?: (session: AuthSession) => void;
   onRefreshData?: () => void;
 }
 
-type SettingsTab = 'general' | 'ai' | 'billing' | 'team' | 'integrations' | 'agent';
+type SettingsTab = 'general' | 'ai' | 'billing' | 'operations' | 'team' | 'integrations' | 'agent';
 
 const PROVIDER_META: Array<{
   id: AiProviderType;
@@ -114,6 +116,7 @@ export const Settings: React.FC<SettingsProps> = ({
   apiClient = null,
   authSession = null,
   onOrganizationUpdated,
+  onSwitchedWorkspace,
   onRefreshData,
 }) => {
   const { addToast } = useToast();
@@ -446,6 +449,7 @@ export const Settings: React.FC<SettingsProps> = ({
     { id: 'general', label: 'General', visible: true },
     { id: 'ai', label: 'AI Engine', visible: role === 'admin' },
     { id: 'billing', label: 'Billing & License', visible: Boolean(apiClient && authSession && isOrgAdmin) },
+    { id: 'operations', label: 'Operations & MSP', visible: Boolean(apiClient && authSession && role === 'admin') },
     { id: 'team', label: 'Team & Bots', visible: Boolean(apiClient && authSession && role === 'admin') },
     {
       id: 'integrations',
@@ -1136,9 +1140,49 @@ export const Settings: React.FC<SettingsProps> = ({
                   </button>
                 </div>
               </form>
+              <div className="pt-3 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[#71717A]">
+                  Need a commercial license key right now? Instant delivery via Paystack or LemonSqueezy:
+                </span>
+                <div className="flex items-center gap-2">
+                  {(['paystack', 'lemonsqueezy'] as const).map((prov) => (
+                    <button
+                      key={prov}
+                      type="button"
+                      onClick={async () => {
+                        if (!authSession) return;
+                        try {
+                          const res = await FixDeskApiClient.createCheckoutSession(authSession.serverUrl, {
+                            provider: prov,
+                            planId: 'smb_perpetual',
+                            email: authSession.user.email,
+                            organizationId: authSession.organization.id,
+                          });
+                          window.open(res.checkoutUrl, '_blank', 'noopener,noreferrer');
+                          addToast(`Opened ${prov === 'paystack' ? 'Paystack' : 'LemonSqueezy'} checkout`, 'success');
+                        } catch (err) {
+                          addToast((err as Error).message, 'error');
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-xs font-medium text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white"
+                    >
+                      Buy via {prov === 'paystack' ? 'Paystack' : 'LemonSqueezy'}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </Card>
           )}
         </div>
+      )}
+
+      {/* TAB: ENTERPRISE OPERATIONS & MSP */}
+      {activeTab === 'operations' && apiClient && authSession && (
+        <EnterpriseOperationsPanel
+          apiClient={apiClient}
+          isOrgAdmin={isOrgAdmin}
+          onSwitchedWorkspace={onSwitchedWorkspace}
+        />
       )}
 
       {/* TAB 4: TEAM & BOTS */}

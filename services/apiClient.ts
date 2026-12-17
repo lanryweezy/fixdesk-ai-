@@ -233,14 +233,17 @@ export class FixDeskApiClient {
 
   static async login(
     serverUrl: string,
-    payload: { email: string; password: string }
-  ): Promise<AuthSession> {
+    payload: { email: string; password: string; totpCode?: string }
+  ): Promise<AuthSession | { requires2fa: true }> {
     const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 206 && data.requires2fa) {
+      return { requires2fa: true };
+    }
     if (!res.ok) throw new Error(data.error || 'Login failed');
     const session: AuthSession = {
       serverUrl: serverUrl.replace(/\/$/, ''),
@@ -653,6 +656,7 @@ export class FixDeskApiClient {
     }>;
     lastScreenDiffPct?: number;
     screenResolution?: { width: number; height: number };
+    uiTree?: Array<{ name: string; controlType: string; x: number; y: number; width: number; height: number }>;
     sessionId?: string;
     ticketId?: string;
   }) {
@@ -978,6 +982,114 @@ export class FixDeskApiClient {
       method: 'POST',
       body: JSON.stringify({ goal, platform }),
     });
+  }
+  listComputerUseRecipes() {
+    return this.request<
+      Array<{
+        id: string;
+        name: string;
+        goalPattern: string;
+        platform: string;
+        steps: any[];
+        successCount: number;
+        createdBy: string;
+        createdAt: string;
+      }>
+    >('/api/computer-use/recipes');
+  }
+  createComputerUseRecipe(payload: {
+    name: string;
+    goalPattern: string;
+    platform?: string;
+    steps: any[];
+  }) {
+    return this.request<any>('/api/computer-use/recipes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  deleteComputerUseRecipe(id: string) {
+    return this.request<{ ok: boolean }>(`/api/computer-use/recipes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+  listSlaAlerts() {
+    return this.request<
+      Array<{
+        ticketId: string;
+        title: string;
+        priority: string;
+        assignedTo: string;
+        slaDeadline: string;
+        minutesRemaining: number;
+        severity: 'breached' | 'warning';
+      }>
+    >('/api/org/sla-alerts');
+  }
+  deleteAsset(id: string) {
+    return this.request<{ ok: boolean }>(`/api/assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+  listForms() {
+    return this.request<
+      Array<{
+        id: string;
+        name: string;
+        description: string;
+        category: string;
+        requiresApproval: boolean;
+        approverEmail: string | null;
+      }>
+    >('/api/forms');
+  }
+  createForm(payload: {
+    name: string;
+    description?: string;
+    category?: string;
+    requiresApproval?: boolean;
+    approverEmail?: string;
+  }) {
+    return this.request<any>('/api/forms', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  listApprovals() {
+    return this.request<any[]>('/api/approvals');
+  }
+  decideApproval(id: string, approved: boolean, note?: string) {
+    return this.request<{ ok: boolean; status: string; ticketId: string }>(
+      `/api/approvals/${encodeURIComponent(id)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approved, note }),
+      }
+    );
+  }
+  disableTotp2fa() {
+    return this.request<{ ok: boolean; totpEnabled: boolean }>('/api/auth/2fa/disable', {
+      method: 'POST',
+    });
+  }
+  updateSecurityControls(payload: {
+    ipAllowlist?: string[];
+    brandName?: string;
+    brandLogoUrl?: string;
+  }) {
+    return this.request<{ ok: boolean }>('/api/org/security-controls', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+  getDbStatus() {
+    return this.request<{
+      activeEngine: string;
+      sqlitePath: string;
+      postgresConfigured: boolean;
+      recommendedMode: string;
+      supportsHotEncryptedBackups: boolean;
+    }>('/api/admin/db-status');
   }
   getOrgRoiMetrics(minutes?: number, hourlyRate?: number) {
     const qs = new URLSearchParams();
