@@ -99,7 +99,18 @@ export interface ElectronApi {
   showClickPreview?: (payload: { x: number; y: number; label?: string }) => Promise<{ ok: boolean }>;
   getUiTree?: () => Promise<{
     ok: boolean;
-    elements: Array<{ name: string; controlType: string; x: number; y: number; width: number; height: number }>;
+    windowTitle?: string;
+    elements: Array<{
+      name: string;
+      controlType: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      isEnabled?: boolean;
+      focused?: boolean;
+      value?: string | null;
+    }>;
   }>;
 
   // AI Operations

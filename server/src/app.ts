@@ -42,6 +42,7 @@ import {
   decomposeComputerUseGoal,
   proposeComputerUseStep,
   refineComputerUseTarget,
+  verifyComputerUseOutcome,
 } from './computerUse';
 import {
   buildOidcAuthorizeUrl,
@@ -2613,8 +2614,10 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         previousSteps = [],
         stepHistory = [],
         lastScreenDiffPct,
+        lastLocalDiffPct,
         screenResolution,
         uiTree,
+        windowTitle,
         sessionId,
         ticketId,
       } = req.body || {};
@@ -2630,6 +2633,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         previousSteps: Array.isArray(previousSteps) ? previousSteps : [],
         stepHistory: Array.isArray(stepHistory) ? stepHistory : [],
         lastScreenDiffPct: typeof lastScreenDiffPct === 'number' ? lastScreenDiffPct : undefined,
+        lastLocalDiffPct: typeof lastLocalDiffPct === 'number' ? lastLocalDiffPct : undefined,
         screenResolution:
           screenResolution &&
           typeof screenResolution.width === 'number' &&
@@ -2637,6 +2641,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
             ? { width: screenResolution.width, height: screenResolution.height }
             : undefined,
         uiTree: Array.isArray(uiTree) ? uiTree : undefined,
+        windowTitle: typeof windowTitle === 'string' ? windowTitle : undefined,
         savedRecipes: listComputerUseRecipes(db, req.auth!.orgId),
       });
 
@@ -2723,6 +2728,45 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         initialY: typeof initialY === 'number' ? initialY : undefined,
       });
       res.json(refined);
+    }
+  );
+
+  app.post(
+    '/api/ai/computer-use-verify',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const {
+        goal,
+        executedAction,
+        targetLabel,
+        expectedOutcome,
+        typedText,
+        beforeWindowTitle,
+        afterWindowTitle,
+        beforeUiTree,
+        afterUiTree,
+        screenDiffPct,
+        localDiffPct,
+        beforeScreenshotBase64,
+        afterScreenshotBase64,
+      } = req.body || {};
+      const result = await verifyComputerUseOutcome(getOrgAiConfig(req.auth!.orgId), {
+        goal: String(goal || ''),
+        executedAction: String(executedAction || 'click'),
+        targetLabel: typeof targetLabel === 'string' ? targetLabel : undefined,
+        expectedOutcome: typeof expectedOutcome === 'string' ? expectedOutcome : undefined,
+        typedText: typeof typedText === 'string' ? typedText : undefined,
+        beforeWindowTitle: typeof beforeWindowTitle === 'string' ? beforeWindowTitle : undefined,
+        afterWindowTitle: typeof afterWindowTitle === 'string' ? afterWindowTitle : undefined,
+        beforeUiTree: Array.isArray(beforeUiTree) ? beforeUiTree : undefined,
+        afterUiTree: Array.isArray(afterUiTree) ? afterUiTree : undefined,
+        screenDiffPct: typeof screenDiffPct === 'number' ? screenDiffPct : undefined,
+        localDiffPct: typeof localDiffPct === 'number' ? localDiffPct : undefined,
+        beforeScreenshotBase64: typeof beforeScreenshotBase64 === 'string' ? beforeScreenshotBase64 : undefined,
+        afterScreenshotBase64: typeof afterScreenshotBase64 === 'string' ? afterScreenshotBase64 : undefined,
+      });
+      res.json(result);
     }
   );
 

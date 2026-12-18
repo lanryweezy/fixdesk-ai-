@@ -160,24 +160,25 @@ async function main() {
     const uiaJson = JSON.parse(uiaRaw || '{"ok":false,"elements":[]}');
     check(uiaJson.ok === true && Array.isArray(uiaJson.elements), `Rust fixdesk-input --ui-tree live OS Accessibility probe (${uiaJson.elements.length} live desktop elements)`);
 
-    const all10Actions = [
+    const all11Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
       { type: 'right_click', x: 0.6, y: 0.6 },
       { type: 'drag', fromX: 0.2, fromY: 0.2, x: 0.7, y: 0.7, steps: 10 },
-      { type: 'type', text: 'hello world', x: 0.5, y: 0.5, pressEnter: true },
+      { type: 'type', text: 'hello world', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
       { type: 'hotkey', keys: ['ctrl', 'shift', 'Escape'] },
       { type: 'key', key: 'Enter' },
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
       { type: 'wait', durationMs: 300 },
+      { type: 'batch', actions: [{ type: 'hotkey', keys: ['meta', 'r'] }, { type: 'wait', durationMs: 250 }, { type: 'type', text: 'ncpa.cpl', pressEnter: true }] },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all10Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all11Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 10 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 10 input primitives (incl. drag, hotkey, multi-monitor displayBounds)');
+    check(daemonLines.length === 11 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 11 input primitives (incl. batch, replaceExisting, drag, multi-monitor displayBounds)');
 
     // 7. Computer-Use 3.0: UIA Click + Auto-Type + Safety Block + Zoom Refine + Goal Plan + Recipe Replay
     const cuClick = await fetch(`${base}/api/ai/computer-use-step`, {
@@ -200,10 +201,37 @@ async function main() {
       body: JSON.stringify({
         goal: 'Type "mail.acme.com" into Server Name and press enter',
         platform: 'win32',
-        uiTree: [{ name: 'Server Name', controlType: 'Edit', x: 0.3, y: 0.4, width: 0.4, height: 0.05 }],
+        uiTree: [{ name: 'Server Name', controlType: 'Edit', x: 0.3, y: 0.4, width: 0.4, height: 0.05, value: 'old.mail.local', isEnabled: true }],
       }),
     }).then((r) => r.json());
-    check(cuType.action === 'type' && cuType.text === 'mail.acme.com' && cuType.pressEnter === true, 'Computer-Use UIA Auto-Type into Edit box + pressEnter');
+    check(cuType.action === 'type' && cuType.text === 'mail.acme.com' && cuType.pressEnter === true && cuType.replaceExisting === true, 'Computer-Use 4.0 UIA Auto-Type + replaceExisting clear-before-type + pressEnter');
+
+    const cuBatch = await fetch(`${base}/api/ai/computer-use-step`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        goal: 'Open Device Manager to check webcam driver',
+        platform: 'win32',
+      }),
+    }).then((r) => r.json());
+    check(cuBatch.action === 'batch' && cuBatch.chainedActions?.length === 3 && cuBatch.providerUsed === 'builtin-os-batch', `Computer-Use 4.0 Atomic Deep OS Panel Batch (${cuBatch.targetLabel})`);
+
+    const cuVerify = await fetch(`${base}/api/ai/computer-use-verify`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        goal: 'Turn on VPN',
+        executedAction: 'click',
+        targetLabel: 'VPN Toggle',
+        beforeWindowTitle: 'Settings',
+        afterWindowTitle: 'Settings',
+        beforeUiTree: [{ name: 'VPN Toggle', controlType: 'ToggleSwitch', x: 0.5, y: 0.5, width: 0.1, height: 0.04, value: 'Off' }],
+        afterUiTree: [{ name: 'VPN Toggle', controlType: 'ToggleSwitch', x: 0.5, y: 0.5, width: 0.1, height: 0.04, value: 'On' }],
+        screenDiffPct: 0.3,
+        localDiffPct: 16.2,
+      }),
+    }).then((r) => r.json());
+    check(cuVerify.verified === true && cuVerify.status === 'achieved' && cuVerify.verifiedBy === 'uia-diff', `Computer-Use 4.0 Post-Action UIA Verifier (${cuVerify.status} via ${cuVerify.verifiedBy})`);
 
     const cuDecomp = await fetch(`${base}/api/ai/computer-use-decompose`, {
       method: 'POST',

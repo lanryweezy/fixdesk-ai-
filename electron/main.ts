@@ -1605,21 +1605,25 @@ ipcMain.handle('show-click-preview', (_event, payload: { x: number; y: number; l
   return { ok: true };
 });
 
-// Item #11: Live OS Accessibility / UIA Tree probe via Rust fixdesk-input --ui-tree
+// Item #11 + CU 4.0: Live OS Accessibility / UIA Tree probe via Rust fixdesk-input --ui-tree
 ipcMain.handle('get-ui-tree', async () => {
   const binPath = resolveSidecarBinaryPath(__dirname);
-  if (!binPath) return { ok: false, elements: [] };
+  if (!binPath) return { ok: false, windowTitle: '', elements: [] };
   return new Promise((resolve) => {
     execFile(binPath, ['--ui-tree'], { timeout: 6000, windowsHide: true }, (err, stdout) => {
       if (err || !stdout) {
-        resolve({ ok: false, elements: [] });
+        resolve({ ok: false, windowTitle: '', elements: [] });
         return;
       }
       try {
         const parsed = JSON.parse(stdout.trim());
-        resolve({ ok: Boolean(parsed.ok), elements: Array.isArray(parsed.elements) ? parsed.elements : [] });
+        resolve({
+          ok: Boolean(parsed.ok),
+          windowTitle: typeof parsed.windowTitle === 'string' ? parsed.windowTitle : '',
+          elements: Array.isArray(parsed.elements) ? parsed.elements : [],
+        });
       } catch {
-        resolve({ ok: false, elements: [] });
+        resolve({ ok: false, windowTitle: '', elements: [] });
       }
     });
   });

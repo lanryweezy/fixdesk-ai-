@@ -260,12 +260,17 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
             if (command.channel === 'request-ui-tree') {
               const tree = (await window.electronAPI?.getUiTree?.().catch(() => null)) || {
                 ok: false,
+                windowTitle: '',
                 elements: [],
               };
               peerRef.current?.send(
                 JSON.stringify({
                   channel: 'ui-tree-response',
-                  payload: { requestId: command.payload?.requestId, elements: tree.elements || [] },
+                  payload: {
+                    requestId: command.payload?.requestId,
+                    windowTitle: tree.windowTitle || '',
+                    elements: tree.elements || [],
+                  },
                 })
               );
               return;

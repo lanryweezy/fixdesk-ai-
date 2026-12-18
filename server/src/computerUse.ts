@@ -9,6 +9,7 @@ import { BUILTIN_PLAYBOOKS } from './playbooks';
 
 export type ComputerUseActionType =
   | 'run_playbook'
+  | 'batch'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -22,6 +23,21 @@ export type ComputerUseActionType =
   | 'escalate';
 
 export type ComputerUseRiskLevel = 'low' | 'medium' | 'high';
+
+export interface ComputerUseMicroAction {
+  type: 'click' | 'double_click' | 'right_click' | 'type' | 'key' | 'hotkey' | 'scroll' | 'wait';
+  x?: number;
+  y?: number;
+  text?: string;
+  pressEnter?: boolean;
+  replaceExisting?: boolean;
+  key?: string;
+  modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+  keys?: string[];
+  deltaY?: number;
+  deltaX?: number;
+  durationMs?: number;
+}
 
 export interface NormalizedCropBox {
   x: number;
@@ -39,6 +55,7 @@ export interface ComputerUseStepHistoryEntry {
   key?: string;
   modifiers?: string[];
   screenDiffPct?: number;
+  localDiffPct?: number;
   decision?: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
   reasoning?: string;
 }
@@ -61,16 +78,35 @@ export interface ComputerUseProposal {
   fromY?: number;
   text?: string;
   pressEnter?: boolean;
+  replaceExisting?: boolean;
   key?: string;
   modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
   scrollDeltaY?: number;
   scrollDeltaX?: number;
   waitMs?: number;
+  chainedActions?: ComputerUseMicroAction[];
+  elementId?: number;
+  snappedElement?: string;
+  windowTitle?: string;
+  recoveryStrategy?: string;
   needsZoomRefine?: boolean;
   zoomBox?: NormalizedCropBox;
   alternativeShortcut?: string;
   stuckWarning?: string;
   providerUsed: string;
+}
+
+export interface ComputerUseVerifyResult {
+  verified: boolean;
+  status: 'achieved' | 'progressed' | 'no_effect' | 'unexpected_dialog' | 'uac_or_error';
+  confidence: number;
+  summary: string;
+  nextHint?: string;
+  windowChanged?: boolean;
+  addedControls?: string[];
+  removedControls?: string[];
+  errorIndicators?: string[];
+  verifiedBy: 'uia-diff' | 'roi-visual' | 'vision-llm';
 }
 
 export interface ComputerUseRefineResult {
@@ -148,15 +184,24 @@ export function projectLocalCropToGlobal(
 export function detectStuckTrajectory(history: ComputerUseStepHistoryEntry[]): {
   isStuck: boolean;
   warning?: string;
+  recoveryStrategy?: string;
 } {
   if (!Array.isArray(history) || history.length === 0) {
     return { isStuck: false };
   }
 
+  const hadNoVisualEffect = (entry: ComputerUseStepHistoryEntry) => {
+    const globalFlat = typeof entry.screenDiffPct === 'number' && entry.screenDiffPct < 1.2;
+    // Localized ROI diff around clicked target prevents tiny checkbox toggles from looking stuck
+    const localFlat = typeof entry.localDiffPct !== 'number' || entry.localDiffPct < 2.0;
+    return globalFlat && localFlat;
+  };
+
   if (history.length >= 10) {
     return {
       isStuck: true,
       warning: `Reached ${history.length} steps without finishing. Consider running an OS playbook or escalating to manual technician control.`,
+      recoveryStrategy: 'Escalate to technician or switch to deterministic OS playbook.',
     };
   }
 
@@ -171,16 +216,18 @@ export function detectStuckTrajectory(history: ComputerUseStepHistoryEntry[]): {
 
     if (bothSpatial && prev.action === last.action) {
       const dist = Math.hypot((prev.x || 0) - (last.x || 0), (prev.y || 0) - (last.y || 0));
-      const noVisualDelta =
-        typeof last.screenDiffPct === 'number' && last.screenDiffPct < 1.2;
-      if (dist <= 0.035 && noVisualDelta) {
+      if (dist <= 0.035 && hadNoVisualEffect(last)) {
         return {
           isStuck: true,
           warning: `Repeated ${last.action} near (${last.x!.toFixed(2)}, ${last.y!.toFixed(
             2
           )}) produced only ${last.screenDiffPct!.toFixed(
             1
-          )}% visual change. Use 2.5x Zoom Refine, try a keyboard shortcut, or escalate.`,
+          )}% global change. Use 2.5x Zoom Refine, try double_click or a keyboard shortcut, or check for an elevated UAC window.`,
+          recoveryStrategy:
+            last.action === 'click'
+              ? 'Try double_click, 2.5x Zoom Refine, or native keyboard shortcut.'
+              : 'Check for UAC elevation prompt or escalate to manual control.',
         };
       }
     }
@@ -189,13 +236,12 @@ export function detectStuckTrajectory(history: ComputerUseStepHistoryEntry[]): {
   if (history.length >= 3) {
     const tail = history.slice(-3);
     const allSameAction = tail.every((s) => s.action === tail[0].action);
-    const allLowDiff = tail.every(
-      (s) => typeof s.screenDiffPct === 'number' && s.screenDiffPct < 1.0
-    );
+    const allLowDiff = tail.every((s) => hadNoVisualEffect(s));
     if (allSameAction && allLowDiff) {
       return {
         isStuck: true,
-        warning: `Last 3 "${tail[0].action}" steps caused under 1% screen change. UI may be unresponsive or elevated (UAC).`,
+        warning: `Last 3 "${tail[0].action}" steps caused minimal global and local visual change. UI may be unresponsive or blocked by an elevated UAC window.`,
+        recoveryStrategy: 'Verify LocalSystem UAC elevation or switch to deterministic OS command.',
       };
     }
   }
@@ -209,21 +255,27 @@ export function assessComputerUseRisk(
     'requiresApproval' | 'autoApproveEligible' | 'riskLevel' | 'safetyReason' | 'blockedBySafety'
   >
 ): ComputerUseProposal {
+  const batchTexts = Array.isArray(draft.chainedActions)
+    ? draft.chainedActions.map((a) => a.text || '').filter(Boolean)
+    : [];
   const combinedText = [
     draft.text || '',
+    ...batchTexts,
     draft.targetLabel || '',
     draft.reasoning || '',
     draft.expectedOutcome || '',
   ].join(' ');
 
-  // 1. Hard-block destructive shell/OS payloads
-  if (draft.text) {
+  // 1. Hard-block destructive shell/OS payloads (including every sub-action in a batch!)
+  const textsToInspect = [draft.text, ...batchTexts].filter((t): t is string => Boolean(t));
+  for (const t of textsToInspect) {
     for (const rule of DESTRUCTIVE_TEXT_PATTERNS) {
-      if (rule.re.test(draft.text)) {
+      if (rule.re.test(t)) {
         return {
           ...draft,
           action: 'escalate',
           text: undefined,
+          chainedActions: undefined,
           requiresApproval: true,
           autoApproveEligible: false,
           riskLevel: 'high',
@@ -236,22 +288,49 @@ export function assessComputerUseRisk(
     }
   }
 
-  // 2. Check dangerous hotkeys
-  const modsLower = (draft.modifiers || []).map((m) => m.toLowerCase());
-  const keyLower = (draft.key || '').toLowerCase();
-  if (
-    (draft.action === 'hotkey' || draft.action === 'key') &&
-    ((modsLower.includes('alt') && keyLower === 'f4') ||
-      (modsLower.includes('shift') && (keyLower === 'delete' || keyLower === 'del')) ||
-      (modsLower.includes('ctrl') && modsLower.includes('alt') && (keyLower === 'delete' || keyLower === 'del')))
-  ) {
-    return {
-      ...draft,
-      requiresApproval: true,
-      autoApproveEligible: false,
-      riskLevel: 'high',
-      safetyReason: `System-level shortcut (${[...modsLower, keyLower].join('+')}) requires explicit human confirmation.`,
-    };
+  // 2. Check dangerous hotkeys (top-level and inside chainedActions)
+  const checkDangerousChord = (mods: string[], keyName: string): string | null => {
+    const ml = mods.map((m) => m.toLowerCase());
+    const kl = keyName.toLowerCase();
+    if (
+      (ml.includes('alt') && kl === 'f4') ||
+      (ml.includes('shift') && (kl === 'delete' || kl === 'del')) ||
+      (ml.includes('ctrl') && ml.includes('alt') && (kl === 'delete' || kl === 'del'))
+    ) {
+      return [...ml, kl].join('+');
+    }
+    return null;
+  };
+
+  if (draft.action === 'hotkey' || draft.action === 'key') {
+    const bad = checkDangerousChord(draft.modifiers || [], draft.key || '');
+    if (bad) {
+      return {
+        ...draft,
+        requiresApproval: true,
+        autoApproveEligible: false,
+        riskLevel: 'high',
+        safetyReason: `System-level shortcut (${bad}) requires explicit human confirmation.`,
+      };
+    }
+  }
+  if (Array.isArray(draft.chainedActions)) {
+    for (const sub of draft.chainedActions) {
+      if (sub.type === 'hotkey' || sub.type === 'key') {
+        const subMods = sub.keys && sub.keys.length > 1 ? sub.keys.slice(0, -1) : sub.modifiers || [];
+        const subKey = sub.keys && sub.keys.length > 0 ? sub.keys[sub.keys.length - 1] : sub.key || '';
+        const bad = checkDangerousChord(subMods, subKey);
+        if (bad) {
+          return {
+            ...draft,
+            requiresApproval: true,
+            autoApproveEligible: false,
+            riskLevel: 'high',
+            safetyReason: `Batch contains system-level shortcut (${bad}) requiring explicit human confirmation.`,
+          };
+        }
+      }
+    }
   }
 
   // 3. Semantic high-risk check
@@ -268,7 +347,12 @@ export function assessComputerUseRisk(
   }
 
   // 4. Medium-risk actions (state-mutating)
-  if (draft.action === 'type' || draft.action === 'drag' || draft.action === 'run_playbook') {
+  if (
+    draft.action === 'type' ||
+    draft.action === 'drag' ||
+    draft.action === 'run_playbook' ||
+    draft.action === 'batch'
+  ) {
     return {
       ...draft,
       requiresApproval: true,
@@ -277,6 +361,8 @@ export function assessComputerUseRisk(
       safetyReason:
         draft.action === 'type'
           ? 'Text entry onto remote machine requires review.'
+          : draft.action === 'batch'
+          ? `Atomic ${draft.chainedActions?.length || 1}-step action batch modifies remote desktop state.`
           : draft.action === 'run_playbook'
           ? 'Executing an OS remediation playbook modifies endpoint state.'
           : 'Drag interaction modifies remote UI layout or files.',
@@ -453,6 +539,12 @@ function planBuiltinComputerUseStep(params: {
     }
   }
 
+  // Computer-Use 4.0: Atomic Deep OS Control Panel Batch Openers (zero Vision LLM required)
+  const deepBatch = planBuiltinDeepOsBatch(params.goal, params.platform, params.stepHistory);
+  if (deepBatch) {
+    return deepBatch;
+  }
+
   return assessComputerUseRisk({
     action: 'escalate',
     confidence: 0.65,
@@ -460,6 +552,77 @@ function planBuiltinComputerUseStep(params: {
       'Built-in FixDesk AI handled deterministic OS workflows. Connect a Vision LLM (OpenAI GPT-4o, Anthropic Claude, Google Gemini, or local Ollama Qwen2.5-VL / Llama-Vision) in Settings -> AI Engine to enable pixel-grounded GUI clicking on arbitrary desktop apps.',
     providerUsed: 'builtin',
   });
+}
+
+const DEEP_OS_PANEL_TARGETS: Array<{
+  keywords: string[];
+  winCmd: string;
+  macQuery: string;
+  label: string;
+  outcome: string;
+}> = [
+  { keywords: ['device manager', 'devmgmt', 'driver'], winCmd: 'devmgmt.msc', macQuery: 'System Information', label: 'Device Manager (devmgmt.msc)', outcome: 'Opens OS hardware and driver manager directly.' },
+  { keywords: ['services', 'services.msc', 'service manager'], winCmd: 'services.msc', macQuery: 'Activity Monitor', label: 'Windows Services Manager (services.msc)', outcome: 'Opens Services console to inspect or restart background services.' },
+  { keywords: ['network adapter', 'network connections', 'ncpa', 'ethernet adapter'], winCmd: 'ncpa.cpl', macQuery: 'Network', label: 'Network Adapters (ncpa.cpl)', outcome: 'Opens Network Connections control panel directly.' },
+  { keywords: ['credential manager', 'stored credential', 'windows credentials'], winCmd: 'control /name Microsoft.CredentialManager', macQuery: 'Keychain Access', label: 'Credential Manager', outcome: 'Opens OS Credential Manager to clear stale cached credentials.' },
+  { keywords: ['outlook safe mode', 'outlook /safe', 'safe mode outlook'], winCmd: 'outlook.exe /safe', macQuery: 'Microsoft Outlook', label: 'Microsoft Outlook (Safe Mode)', outcome: 'Launches Outlook with add-ins disabled to isolate crashes.' },
+  { keywords: ['event viewer', 'eventvwr', 'crash log', 'system log'], winCmd: 'eventvwr.msc', macQuery: 'Console', label: 'Event Viewer (eventvwr.msc)', outcome: 'Opens Event Viewer to inspect Windows application and system errors.' },
+  { keywords: ['disk cleanup', 'cleanmgr', 'free up disk'], winCmd: 'cleanmgr', macQuery: 'Disk Utility', label: 'Disk Cleanup Utility (cleanmgr)', outcome: 'Opens Disk Cleanup to safely reclaim temporary disk space.' },
+  { keywords: ['proxy setting', 'corporate proxy', 'internet proxy'], winCmd: 'ms-settings:network-proxy', macQuery: 'Network', label: 'Proxy Settings', outcome: 'Opens OS Network Proxy configuration pane.' },
+  { keywords: ['vpn setting', 'configure vpn', 'add vpn'], winCmd: 'ms-settings:network-vpn', macQuery: 'VPN', label: 'VPN Settings', outcome: 'Opens OS VPN configuration pane directly.' },
+  { keywords: ['windows update', 'check for updates'], winCmd: 'ms-settings:windowsupdate', macQuery: 'Software Update', label: 'OS Update Settings', outcome: 'Opens OS Update pane to inspect pending security patches.' },
+  { keywords: ['printer', 'printers & scanners', 'add printer'], winCmd: 'ms-settings:printers', macQuery: 'Printers & Scanners', label: 'Printers & Scanners', outcome: 'Opens OS Printers & Scanners management pane.' },
+  { keywords: ['sound control', 'sound panel', 'mmsys', 'audio device'], winCmd: 'mmsys.cpl', macQuery: 'Sound', label: 'Classic Sound Control Panel (mmsys.cpl)', outcome: 'Opens Playback & Recording audio device properties.' },
+  { keywords: ['bluetooth'], winCmd: 'ms-settings:bluetooth', macQuery: 'Bluetooth', label: 'Bluetooth & Devices', outcome: 'Opens Bluetooth pairing and device settings.' },
+  { keywords: ['display setting', 'monitor layout', 'resolution'], winCmd: 'ms-settings:display', macQuery: 'Displays', label: 'Display & Monitor Settings', outcome: 'Opens multi-monitor arrangement and scaling settings.' },
+  { keywords: ['default app', 'file association'], winCmd: 'ms-settings:defaultapps', macQuery: 'System Settings', label: 'Default Apps Settings', outcome: 'Opens default browser, PDF, and mail handler associations.' },
+];
+
+export function planBuiltinDeepOsBatch(
+  goal: string,
+  platform: string,
+  stepHistory: ComputerUseStepHistoryEntry[]
+): ComputerUseProposal | null {
+  const g = goal.toLowerCase();
+  const isMac = platform === 'darwin';
+  const isLinux = platform === 'linux';
+  if (isLinux) return null;
+
+  for (const target of DEEP_OS_PANEL_TARGETS) {
+    if (!target.keywords.some((kw) => g.includes(kw))) continue;
+    const alreadyLaunched = stepHistory.some(
+      (s) =>
+        (s.targetLabel || '').toLowerCase().includes(target.label.toLowerCase()) ||
+        (s.text || '').toLowerCase().includes(target.winCmd.toLowerCase())
+    );
+    if (alreadyLaunched) continue;
+
+    const commandText = isMac ? target.macQuery : target.winCmd;
+    const chainedActions: ComputerUseMicroAction[] = isMac
+      ? [
+          { type: 'hotkey', keys: ['meta', 'Space'] },
+          { type: 'wait', durationMs: 320 },
+          { type: 'type', text: commandText, pressEnter: true },
+        ]
+      : [
+          { type: 'hotkey', keys: ['meta', 'r'] },
+          { type: 'wait', durationMs: 350 },
+          { type: 'type', text: commandText, replaceExisting: true, pressEnter: true },
+        ];
+
+    return assessComputerUseRisk({
+      action: 'batch',
+      chainedActions,
+      text: commandText,
+      targetLabel: target.label,
+      expectedOutcome: target.outcome,
+      confidence: 0.94,
+      reasoning: `Atomic 3-step OS batch (${isMac ? 'Cmd+Space' : 'Win+R'} -> wait -> "${commandText}" + Enter) opens ${target.label} directly without fragile menu navigation.`,
+      alternativeShortcut: isMac ? `Cmd+Space -> ${commandText}` : `Win+R -> ${commandText}`,
+      providerUsed: 'builtin-os-batch',
+    });
+  }
+  return null;
 }
 
 function parseJsonLoose(raw: string): any {
@@ -481,12 +644,79 @@ function parseJsonLoose(raw: string): any {
  * - Detects stuck/repeating click loops and requests 2.5x Zoom Refinement when precision is needed.
  */
 export interface UiTreeElement {
+  id?: number;
   name: string;
   controlType: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  isEnabled?: boolean;
+  focused?: boolean;
+  value?: string | null;
+}
+
+export interface IndexedUiElement extends UiTreeElement {
+  id: number;
+  cx: number;
+  cy: number;
+}
+
+export function indexUiTreeForSoM(uiTree: UiTreeElement[] | undefined): IndexedUiElement[] {
+  if (!Array.isArray(uiTree)) return [];
+  const indexed: IndexedUiElement[] = [];
+  for (const el of uiTree) {
+    if (!el || !el.name || el.width <= 0 || el.height <= 0) continue;
+    const id = typeof el.id === 'number' && el.id > 0 ? el.id : indexed.length + 1;
+    indexed.push({
+      ...el,
+      id,
+      cx: Number(clamp01(el.x + el.width / 2).toFixed(4)),
+      cy: Number(clamp01(el.y + el.height / 2).toFixed(4)),
+    });
+    if (indexed.length >= 90) break;
+  }
+  return indexed;
+}
+
+export function resolveSoMElementId(
+  indexed: IndexedUiElement[],
+  elementId: number | undefined
+): IndexedUiElement | null {
+  if (typeof elementId !== 'number' || !Number.isFinite(elementId)) return null;
+  const found = indexed.find((e) => e.id === Math.round(elementId));
+  if (!found || found.isEnabled === false) return null;
+  return found;
+}
+
+export function snapToNearestUiElement(
+  indexed: IndexedUiElement[],
+  x: number,
+  y: number,
+  maxDist = 0.032
+): IndexedUiElement | null {
+  let best: IndexedUiElement | null = null;
+  let bestScore = Infinity;
+  for (const el of indexed) {
+    if (el.isEnabled === false) continue;
+    const ct = (el.controlType || '').toLowerCase();
+    if (!INTERACTIVE_CONTROL_TYPES.has(ct)) continue;
+    const inside =
+      x >= el.x - 0.008 &&
+      x <= el.x + el.width + 0.008 &&
+      y >= el.y - 0.008 &&
+      y <= el.y + el.height + 0.008;
+    const dist = Math.hypot(x - el.cx, y - el.cy);
+    if (!inside && dist > maxDist) continue;
+    // Prefer smaller containing controls over huge outer list containers
+    const areaPenalty = el.width * el.height * 0.25;
+    const score = (inside ? dist * 0.5 : dist) + areaPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
 }
 
 export interface ComputerUseSubTask {
@@ -606,8 +836,10 @@ export async function proposeComputerUseStep(
     previousSteps?: string[];
     stepHistory?: ComputerUseStepHistoryEntry[];
     lastScreenDiffPct?: number;
+    lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
     uiTree?: UiTreeElement[];
+    windowTitle?: string;
     savedRecipes?: SavedRecipeMatchInput[];
   }
 ): Promise<ComputerUseProposal> {
@@ -615,8 +847,9 @@ export async function proposeComputerUseStep(
   const stepHistory = Array.isArray(params.stepHistory) ? params.stepHistory : [];
   const previousSteps = Array.isArray(params.previousSteps) ? params.previousSteps : [];
   const stuck = detectStuckTrajectory(stepHistory);
+  const indexedUiTree = indexUiTreeForSoM(params.uiTree);
 
-  // Computer-Use 3.0 — Stage 0: Saved Organization Recipe Auto-Replay (100% repeatable human-recorded workflows)
+  // Computer-Use 4.0 — Stage 0: Saved Organization Recipe Auto-Replay (100% repeatable human-recorded workflows)
   if (Array.isArray(params.savedRecipes) && params.savedRecipes.length > 0 && !stuck.isStuck) {
     const goalLower = params.goal.toLowerCase();
     const matchedRecipe = params.savedRecipes.find((r) => {
@@ -653,6 +886,7 @@ export async function proposeComputerUseStep(
           y: typeof recStep.y === 'number' ? clamp01(recStep.y) : undefined,
           text: recStep.text,
           key: recStep.key,
+          windowTitle: params.windowTitle,
           targetLabel: `${recStep.label || `Step ${nextStepIdx + 1}`} (Recipe: ${matchedRecipe.name})`,
           expectedOutcome: `Replays verified step ${nextStepIdx + 1}/${matchedRecipe.steps.length} from org recipe "${matchedRecipe.name}".`,
           confidence: 0.96,
@@ -662,6 +896,7 @@ export async function proposeComputerUseStep(
       } else {
         return assessComputerUseRisk({
           action: 'done',
+          windowTitle: params.windowTitle,
           targetLabel: matchedRecipe.name,
           expectedOutcome: 'All recorded recipe steps have been completed.',
           confidence: 0.95,
@@ -672,13 +907,13 @@ export async function proposeComputerUseStep(
     }
   }
 
-  // Computer-Use 3.0 — Stage 1: Native OS UI Automation (UIA) / Accessibility Tree Grounding (control-type weighted + auto-type)
-  if (Array.isArray(params.uiTree) && params.uiTree.length > 0) {
-    const typeQuoteMatch = params.goal.match(/(?:type|enter|write)\s+["']([^"']+)["']/i);
+  // Computer-Use 4.0 — Stage 1: Native OS UI Automation (UIA) Grounding (skips disabled controls, supports replaceExisting & adaptive single-miss double_click recovery)
+  if (indexedUiTree.length > 0) {
+    const typeQuoteMatch = params.goal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
     const wantsType = Boolean(typeQuoteMatch);
     const textToType = typeQuoteMatch?.[1];
     const cleanGoalForMatch = wantsType
-      ? params.goal.replace(/(?:type|enter|write)\s+["'][^"']+["']/i, '')
+      ? params.goal.replace(/(?:type|enter|write|set|change|replace)\s+["'][^"']+["']/i, '')
       : params.goal;
     const rawWords = cleanGoalForMatch
       .toLowerCase()
@@ -686,7 +921,7 @@ export async function proposeComputerUseStep(
       .filter(
         (w) =>
           w.length >= 3 &&
-          !['click', 'the', 'button', 'open', 'turn', 'mode', 'into', 'field', 'box', 'type', 'enter', 'press'].includes(w)
+          !['click', 'the', 'button', 'open', 'turn', 'mode', 'into', 'field', 'box', 'type', 'enter', 'press', 'with'].includes(w)
       );
 
     const expandedSets = rawWords.map((w) => {
@@ -696,43 +931,62 @@ export async function proposeComputerUseStep(
       return [w];
     });
 
-    const scored = params.uiTree
+    const scored = indexedUiTree
       .map((el) => {
+        if (el.isEnabled === false) return { el, score: 0 };
         const elName = (el.name || '').toLowerCase();
         const ctLower = (el.controlType || '').toLowerCase();
-        if (!elName || el.width <= 0 || el.height <= 0) return { el, score: 0 };
+        if (!elName) return { el, score: 0 };
         const hits = expandedSets.filter((syns) => syns.some((s) => elName.includes(s))).length;
         if (hits === 0) return { el, score: 0 };
         const baseScore = hits / Math.max(1, expandedSets.length);
         const interactiveBoost = INTERACTIVE_CONTROL_TYPES.has(ctLower) ? 1.5 : 0.85;
         const editBoost = wantsType && (ctLower === 'edit' || ctLower === 'combobox') ? 1.4 : 1.0;
-        return { el, score: baseScore * interactiveBoost * editBoost };
+        const focusBoost = wantsType && el.focused ? 1.15 : 1.0;
+        return { el, score: baseScore * interactiveBoost * editBoost * focusBoost };
       })
       .sort((a, b) => b.score - a.score);
 
     const best = scored[0];
     if (best && best.score >= 0.55) {
-      const cx = Number(clamp01(best.el.x + best.el.width / 2).toFixed(4));
-      const cy = Number(clamp01(best.el.y + best.el.height / 2).toFixed(4));
-      const alreadyTargeted = stepHistory.some(
+      const cx = best.el.cx;
+      const cy = best.el.cy;
+      const prevSameTarget = stepHistory.filter(
         (s) =>
           typeof s.x === 'number' &&
           typeof s.y === 'number' &&
-          Math.hypot(s.x - cx, s.y - cy) < 0.02 &&
-          s.action === (wantsType ? 'type' : 'click')
+          Math.hypot(s.x - cx, s.y - cy) < 0.02
       );
+      const alreadyTargeted = prevSameTarget.some(
+        (s) => s.action === (wantsType ? 'type' : 'click')
+      );
+      const alreadyDoubleClicked = prevSameTarget.some((s) => s.action === 'double_click');
+      const lastHitHadNoEffect =
+        prevSameTarget.length === 1 &&
+        prevSameTarget[0].action === 'click' &&
+        typeof prevSameTarget[0].screenDiffPct === 'number' &&
+        prevSameTarget[0].screenDiffPct < 1.0 &&
+        (typeof prevSameTarget[0].localDiffPct !== 'number' || prevSameTarget[0].localDiffPct < 1.5);
+
       if (!alreadyTargeted) {
         if (wantsType && textToType) {
+          const hasExistingValue = typeof best.el.value === 'string' && best.el.value.trim().length > 0;
+          const replaceExisting =
+            hasExistingValue || /\b(replace|overwrite|change|clear|set)\b/i.test(params.goal);
           return assessComputerUseRisk({
             action: 'type',
             x: cx,
             y: cy,
             text: textToType,
+            replaceExisting,
             pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(params.goal),
-            targetLabel: `${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
-            expectedOutcome: `Focuses "${best.el.name}" input box and types "${textToType}".`,
+            elementId: best.el.id,
+            snappedElement: best.el.name,
+            windowTitle: params.windowTitle,
+            targetLabel: `[#${best.el.id}] ${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
+            expectedOutcome: `Focuses "${best.el.name}" input box${replaceExisting ? ', clears existing text,' : ''} and types "${textToType}".`,
             confidence: 0.97,
-            reasoning: `Matched native OS Accessibility input "${best.el.name}" (${best.el.controlType}) via --ui-tree at exact center (${cx}, ${cy}) to click-to-focus and type text.`,
+            reasoning: `Matched native OS Accessibility input [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at exact center (${cx}, ${cy})${replaceExisting ? ' with Ctrl+A/Backspace clear-before-type' : ''}.`,
             providerUsed: 'os-uia-tree',
           });
         }
@@ -740,10 +994,29 @@ export async function proposeComputerUseStep(
           action: 'click',
           x: cx,
           y: cy,
-          targetLabel: `${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
+          elementId: best.el.id,
+          snappedElement: best.el.name,
+          windowTitle: params.windowTitle,
+          targetLabel: `[#${best.el.id}] ${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
           expectedOutcome: `Activates native OS control "${best.el.name}" directly via Accessibility bounding box.`,
           confidence: 0.98,
-          reasoning: `Matched native OS Accessibility element "${best.el.name}" (${best.el.controlType}) directly from --ui-tree with exact bounding-box center (${cx}, ${cy}).`,
+          reasoning: `Matched enabled native OS Accessibility element [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) with exact bounding-box center (${cx}, ${cy}).`,
+          providerUsed: 'os-uia-tree',
+        });
+      } else if (!wantsType && lastHitHadNoEffect && !alreadyDoubleClicked) {
+        // Adaptive Recovery: single click on list item/icon had no effect -> try double_click before escalating
+        return assessComputerUseRisk({
+          action: 'double_click',
+          x: cx,
+          y: cy,
+          elementId: best.el.id,
+          snappedElement: best.el.name,
+          windowTitle: params.windowTitle,
+          recoveryStrategy: 'Single click produced < 1% change; escalating to double_click on the same UIA element.',
+          targetLabel: `[#${best.el.id}] ${best.el.name} (Adaptive Double-Click Recovery)`,
+          expectedOutcome: `Opens or activates "${best.el.name}" via double-click recovery.`,
+          confidence: 0.9,
+          reasoning: `Previous single click on [#${best.el.id}] "${best.el.name}" had < 1% visual change. Retrying with double_click to open list item / desktop shortcut.`,
           providerUsed: 'os-uia-tree',
         });
       }
@@ -765,6 +1038,19 @@ export async function proposeComputerUseStep(
       (p) => `- ${p.id}: ${p.name} — ${p.description}`
     ).join('\n');
 
+    const somUiSummary =
+      indexedUiTree.length > 0
+        ? indexedUiTree
+            .slice(0, 50)
+            .map(
+              (el) =>
+                `[${el.id}] ${el.controlType} "${el.name}" center=(${el.cx.toFixed(3)}, ${el.cy.toFixed(3)})${
+                  el.isEnabled === false ? ' [DISABLED]' : ''
+                }${el.focused ? ' [FOCUSED]' : ''}${el.value ? ` val="${el.value}"` : ''}`
+            )
+            .join('\n')
+        : 'Unavailable (use 10x10 visual grid).';
+
     const recentHistorySummary =
       stepHistory.length > 0
         ? stepHistory
@@ -777,37 +1063,46 @@ export async function proposeComputerUseStep(
                     : ''
                 }${s.targetLabel ? ` on "${s.targetLabel}"` : ''}${
                   typeof s.screenDiffPct === 'number'
-                    ? ` -> screen changed ${s.screenDiffPct.toFixed(1)}%`
+                    ? ` -> global=${s.screenDiffPct.toFixed(1)}%${
+                        typeof s.localDiffPct === 'number' ? `, localROI=${s.localDiffPct.toFixed(1)}%` : ''
+                      }`
                     : ''
                 }${s.decision ? ` [${s.decision}]` : ''}`
             )
             .join('\n')
         : previousSteps.slice(-6).join('\n') || 'None yet.';
 
-    const systemPrompt = `You are FixDesk AI Computer-Use 2.0, an expert enterprise IT support operator controlling an endpoint on OS "${params.platform}".
-Your job is to propose EXACTLY ONE safest, highest-precision next action to achieve the technician's goal.
+    const systemPrompt = `You are FixDesk AI Computer-Use 4.0, an expert enterprise IT support operator controlling an endpoint on OS "${params.platform}".
+Your job is to propose EXACTLY ONE safest, highest-precision next action (or small atomic "batch" sequence) to achieve the technician's goal.
 
 CORE OPERATING PRINCIPLES:
 1. PLAYBOOK FIRST: If an available deterministic OS playbook directly solves or diagnoses the issue (DNS, VPN/Network, Printer Spooler, System Health, Patch Audit, Software Inventory), choose "run_playbook" instead of clicking menus.
-2. SHORTCUT SECOND: Prefer reliable OS keyboard shortcuts (e.g., Win+I for Settings, Ctrl+Shift+Esc for Task Manager, Win+R for Run, Cmd+Space on macOS) over multi-step mouse hunting.
-3. GRID-GROUNDED PRECISION: The screenshot has a blue 10x10 normalized coordinate grid (0.1 to 0.9 on X left-to-right and Y top-to-bottom). Compute coordinates to 3 decimal places at the EXACT visual center of the target UI control.
-4. ZOOM REFINEMENT: If the target control is small (system tray icon, tiny checkbox, dense toolbar icon, small link) or your confidence is < 0.82, set "needsZoomRefine": true so the client performs a 2.5x magnified precision pass before clicking.
-5. SELF-CORRECTION: Look closely at recent step screen-change percentages. If a previous click produced < 1.2% screen change, it likely missed or the dialog is blocked — adjust coordinates, try double_click/hotkey, or escalate.
-6. ZERO DESTRUCTIVE ACTIONS: Never propose deleting user files, formatting disks, editing registry destructively, or typing passwords/secrets. Escalate if UAC or credential entry is required.
-7. COMPLETION: If the screenshot clearly shows the goal is already achieved, return action "done".`;
+2. SET-OF-MARK (SoM) HYBRID GROUNDING: The screenshot has numbered green tags [1], [2], ... matching the LIVE OS ACCESSIBILITY ELEMENTS list below. Whenever your target control appears in that list (and is NOT [DISABLED]), return its integer "elementId" so FixDesk clicks its exact OS bounding-box center with 100% precision.
+3. ATOMIC BATCHING & SHORTCUTS: Prefer OS shortcuts (Win+I, Win+R, Ctrl+Shift+Esc, Cmd+Space) or a compact "batch" of 2-4 micro-actions (e.g. Win+R -> wait 350ms -> type "ncpa.cpl" + Enter) over slow single-step menu hunting.
+4. CLEAR BEFORE TYPING: When replacing text in an Edit box that already has a value, set "replaceExisting": true so FixDesk sends Ctrl+A + Backspace before typing.
+5. ZOOM REFINEMENT: If the target control is NOT in the UIA list and is small (< 24px icon, tray icon, dense link) or confidence < 0.82, set "needsZoomRefine": true.
+6. SELF-CORRECTION: Look at global AND localROI screen change percentages. If a previous click had < 1% localROI change, try double_click, Tab+Enter, or check for an elevated UAC window.
+7. ZERO DESTRUCTIVE ACTIONS: Never propose deleting user files, formatting disks, destructive registry edits, or typing passwords/secrets. Escalate if UAC or credential entry is required.
+8. COMPLETION: If the screenshot or UIA tree clearly confirms the goal is already achieved, return action "done".`;
 
     const userPrompt = `GOAL: ${scrubPII(params.goal)}
+ACTIVE WINDOW: ${params.windowTitle ? scrubPII(params.windowTitle) : 'unknown'}
 SCREEN RESOLUTION: ${
       params.screenResolution
         ? `${params.screenResolution.width}x${params.screenResolution.height}`
         : 'unknown'
     }
-LAST ACTION VISUAL SCREEN CHANGE: ${
+LAST ACTION VISUAL CHANGE: ${
       typeof params.lastScreenDiffPct === 'number'
-        ? `${params.lastScreenDiffPct.toFixed(1)}%`
+        ? `global=${params.lastScreenDiffPct.toFixed(1)}%${
+            typeof params.lastLocalDiffPct === 'number' ? `, localROI=${params.lastLocalDiffPct.toFixed(1)}%` : ''
+          }`
         : 'N/A (first step)'
     }
-${stuck.warning ? `STUCK-LOOP WARNING: ${stuck.warning}\n` : ''}
+${stuck.warning ? `STUCK-LOOP WARNING: ${stuck.warning}\nRECOVERY HINT: ${stuck.recoveryStrategy || ''}\n` : ''}
+LIVE OS ACCESSIBILITY ELEMENTS (SET-OF-MARK):
+${somUiSummary}
+
 RECENT TRAJECTORY:
 ${recentHistorySummary}
 
@@ -816,7 +1111,8 @@ ${playbooksSummary}
 
 Return ONLY valid JSON matching this schema:
 {
-  "action": "run_playbook" | "click" | "double_click" | "right_click" | "drag" | "type" | "key" | "hotkey" | "scroll" | "wait" | "done" | "escalate",
+  "action": "run_playbook" | "batch" | "click" | "double_click" | "right_click" | "drag" | "type" | "key" | "hotkey" | "scroll" | "wait" | "done" | "escalate",
+  "elementId": 1,
   "targetLabel": "short name of the exact UI element or dialog targeted",
   "reasoning": "concise technical explanation for human operator review",
   "expectedOutcome": "what should visibly change on screen after this action",
@@ -830,8 +1126,10 @@ Return ONLY valid JSON matching this schema:
   "fromY": 0.200,
   "text": "required if action=type",
   "pressEnter": false,
+  "replaceExisting": false,
   "key": "required if action=key or hotkey (e.g. 'Enter', 'Escape', 'i', 'r')",
   "modifiers": ["ctrl", "shift"],
+  "chainedActions": [{"type": "hotkey", "keys": ["meta", "r"]}, {"type": "wait", "durationMs": 350}, {"type": "type", "text": "ncpa.cpl", "pressEnter": true}],
   "scrollDeltaY": 3,
   "scrollDeltaX": 0,
   "waitMs": 1000
@@ -852,6 +1150,7 @@ Return ONLY valid JSON matching this schema:
     const parsed = parseJsonLoose(text);
     const validActions: ComputerUseActionType[] = [
       'run_playbook',
+      'batch',
       'click',
       'double_click',
       'right_click',
@@ -868,18 +1167,43 @@ Return ONLY valid JSON matching this schema:
       ? parsed.action
       : 'escalate';
 
-    const x = typeof parsed.x === 'number' ? Number(clamp01(parsed.x).toFixed(4)) : undefined;
-    const y = typeof parsed.y === 'number' ? Number(clamp01(parsed.y).toFixed(4)) : undefined;
+    let x = typeof parsed.x === 'number' ? Number(clamp01(parsed.x).toFixed(4)) : undefined;
+    let y = typeof parsed.y === 'number' ? Number(clamp01(parsed.y).toFixed(4)) : undefined;
     const fromX =
       typeof parsed.fromX === 'number' ? Number(clamp01(parsed.fromX).toFixed(4)) : undefined;
     const fromY =
       typeof parsed.fromY === 'number' ? Number(clamp01(parsed.fromY).toFixed(4)) : undefined;
-    const confidence =
+    let confidence =
       typeof parsed.confidence === 'number' ? Number(clamp01(parsed.confidence).toFixed(2)) : 0.78;
 
     const spatialAction = ['click', 'double_click', 'right_click', 'type'].includes(action);
+    let resolvedElementId: number | undefined;
+    let snappedElement: string | undefined;
+
+    // Computer-Use 4.0: Resolve Set-of-Mark elementId OR apply Magnetic UIA Snap to raw Vision coordinates
+    if (spatialAction && indexedUiTree.length > 0) {
+      const somMatch = resolveSoMElementId(indexedUiTree, parsed.elementId);
+      if (somMatch) {
+        x = somMatch.cx;
+        y = somMatch.cy;
+        resolvedElementId = somMatch.id;
+        snappedElement = somMatch.name;
+        confidence = Math.max(confidence, 0.96);
+      } else if (typeof x === 'number' && typeof y === 'number') {
+        const magnetic = snapToNearestUiElement(indexedUiTree, x, y);
+        if (magnetic) {
+          x = magnetic.cx;
+          y = magnetic.cy;
+          resolvedElementId = magnetic.id;
+          snappedElement = magnetic.name;
+          confidence = Math.max(confidence, 0.93);
+        }
+      }
+    }
+
     const needsZoomRefine =
       spatialAction &&
+      !snappedElement &&
       typeof x === 'number' &&
       typeof y === 'number' &&
       (Boolean(parsed.needsZoomRefine) || confidence < 0.8 || stuck.isStuck);
@@ -895,12 +1219,33 @@ Return ONLY valid JSON matching this schema:
           .filter((m: string) => ['ctrl', 'shift', 'alt', 'meta'].includes(m))
       : undefined;
 
+    const chainedActions: ComputerUseMicroAction[] | undefined =
+      action === 'batch' && Array.isArray(parsed.chainedActions)
+        ? parsed.chainedActions.slice(0, 8).map((sub: any) => ({
+            type: sub.type,
+            x: typeof sub.x === 'number' ? Number(clamp01(sub.x).toFixed(4)) : undefined,
+            y: typeof sub.y === 'number' ? Number(clamp01(sub.y).toFixed(4)) : undefined,
+            text: typeof sub.text === 'string' ? sub.text : undefined,
+            pressEnter: typeof sub.pressEnter === 'boolean' ? sub.pressEnter : undefined,
+            replaceExisting: typeof sub.replaceExisting === 'boolean' ? sub.replaceExisting : undefined,
+            key: typeof sub.key === 'string' ? sub.key : undefined,
+            modifiers: Array.isArray(sub.modifiers) ? sub.modifiers : undefined,
+            keys: Array.isArray(sub.keys) ? sub.keys : undefined,
+            durationMs: typeof sub.durationMs === 'number' ? Math.max(50, Math.min(3000, sub.durationMs)) : undefined,
+          }))
+        : undefined;
+
     return assessComputerUseRisk({
       action,
-      targetLabel: typeof parsed.targetLabel === 'string' ? parsed.targetLabel.slice(0, 120) : undefined,
+      targetLabel:
+        snappedElement
+          ? `[#${resolvedElementId}] ${snappedElement}`
+          : typeof parsed.targetLabel === 'string'
+          ? parsed.targetLabel.slice(0, 120)
+          : undefined,
       reasoning:
         typeof parsed.reasoning === 'string' && parsed.reasoning.trim()
-          ? parsed.reasoning.trim()
+          ? `${parsed.reasoning.trim()}${snappedElement ? ` [UIA-grounded to #${resolvedElementId} "${snappedElement}"]` : ''}`
           : 'Proposed next computer-use troubleshooting step.',
       expectedOutcome:
         typeof parsed.expectedOutcome === 'string' ? parsed.expectedOutcome.slice(0, 200) : undefined,
@@ -912,8 +1257,14 @@ Return ONLY valid JSON matching this schema:
       fromY,
       text: typeof parsed.text === 'string' ? parsed.text : undefined,
       pressEnter: typeof parsed.pressEnter === 'boolean' ? parsed.pressEnter : undefined,
+      replaceExisting: typeof parsed.replaceExisting === 'boolean' ? parsed.replaceExisting : undefined,
       key: typeof parsed.key === 'string' ? parsed.key : undefined,
       modifiers: validModifiers && validModifiers.length > 0 ? validModifiers : undefined,
+      chainedActions,
+      elementId: resolvedElementId,
+      snappedElement,
+      windowTitle: params.windowTitle,
+      recoveryStrategy: stuck.recoveryStrategy,
       scrollDeltaY: typeof parsed.scrollDeltaY === 'number' ? parsed.scrollDeltaY : undefined,
       scrollDeltaX: typeof parsed.scrollDeltaX === 'number' ? parsed.scrollDeltaX : undefined,
       waitMs:
@@ -925,7 +1276,7 @@ Return ONLY valid JSON matching this schema:
       alternativeShortcut:
         typeof parsed.alternativeShortcut === 'string' ? parsed.alternativeShortcut : undefined,
       stuckWarning: stuck.warning,
-      providerUsed: `${config.provider}:${config.model}`,
+      providerUsed: snappedElement ? `${config.provider}:${config.model}+som-uia` : `${config.provider}:${config.model}`,
     });
   } catch (err: any) {
     return assessComputerUseRisk({
@@ -1024,4 +1375,212 @@ Return ONLY valid JSON:
       refinedByVision: false,
     };
   }
+}
+
+const ERROR_DIALOG_RE =
+  /\b(access is denied|access denied|user account control|error|failed|unable to connect|cannot open|permission denied|not responding|invalid password|elevation required)\b/i;
+
+/**
+ * Computer-Use 4.0 — Post-Action Outcome Verifier.
+ * Compares before/after OS Accessibility trees + active window titles + localized ROI pixel diffs
+ * (and optional Vision LLM before/after frames) to confirm whether an action succeeded, triggered
+ * an unexpected error/UAC dialog, or had no effect.
+ */
+export async function verifyComputerUseOutcome(
+  configOrKey: AiProviderConfig | string | null,
+  params: {
+    goal: string;
+    executedAction: string;
+    targetLabel?: string;
+    expectedOutcome?: string;
+    typedText?: string;
+    beforeWindowTitle?: string;
+    afterWindowTitle?: string;
+    beforeUiTree?: UiTreeElement[];
+    afterUiTree?: UiTreeElement[];
+    screenDiffPct?: number;
+    localDiffPct?: number;
+    beforeScreenshotBase64?: string;
+    afterScreenshotBase64?: string;
+  }
+): Promise<ComputerUseVerifyResult> {
+  const beforeTree = Array.isArray(params.beforeUiTree) ? params.beforeUiTree : [];
+  const afterTree = Array.isArray(params.afterUiTree) ? params.afterUiTree : [];
+  const beforeTitle = (params.beforeWindowTitle || '').trim();
+  const afterTitle = (params.afterWindowTitle || '').trim();
+  const windowChanged = Boolean(beforeTitle && afterTitle && beforeTitle !== afterTitle);
+
+  const keyOf = (e: UiTreeElement) => `${(e.controlType || '').toLowerCase()}::${(e.name || '').trim().toLowerCase()}`;
+  const beforeMap = new Map<string, UiTreeElement>();
+  for (const el of beforeTree) beforeMap.set(keyOf(el), el);
+  const afterMap = new Map<string, UiTreeElement>();
+  for (const el of afterTree) afterMap.set(keyOf(el), el);
+
+  const addedControls: string[] = [];
+  const removedControls: string[] = [];
+  const valueChangedControls: Array<{ name: string; beforeVal: string; afterVal: string }> = [];
+
+  for (const [k, el] of afterMap.entries()) {
+    if (!beforeMap.has(k)) {
+      addedControls.push(el.name);
+    } else {
+      const prev = beforeMap.get(k)!;
+      if ((prev.value || '') !== (el.value || '')) {
+        valueChangedControls.push({
+          name: el.name,
+          beforeVal: String(prev.value ?? ''),
+          afterVal: String(el.value ?? ''),
+        });
+      }
+    }
+  }
+  for (const [k, el] of beforeMap.entries()) {
+    if (!afterMap.has(k)) removedControls.push(el.name);
+  }
+
+  // 1. Check newly surfaced error / UAC / access-denied indicators
+  const newErrorIndicators = [
+    ...addedControls.filter((c) => ERROR_DIALOG_RE.test(c)),
+    ...(windowChanged && ERROR_DIALOG_RE.test(afterTitle) ? [afterTitle] : []),
+  ];
+  if (newErrorIndicators.length > 0) {
+    return {
+      verified: false,
+      status: 'uac_or_error',
+      confidence: 0.94,
+      summary: `Action surfaced an error or elevation dialog: ${newErrorIndicators.slice(0, 3).join(', ')}.`,
+      nextHint: 'Review the error/UAC dialog manually or run an elevated LocalSystem remediation playbook.',
+      windowChanged,
+      addedControls: addedControls.slice(0, 8),
+      removedControls: removedControls.slice(0, 8),
+      errorIndicators: newErrorIndicators.slice(0, 5),
+      verifiedBy: 'uia-diff',
+    };
+  }
+
+  // 2. Deterministic UIA state verification (toggle flipped, typed value applied, targeted button dismissed, or window changed)
+  if (beforeTree.length > 0 || afterTree.length > 0) {
+    const cleanTarget = (params.targetLabel || '')
+      .replace(/^\[#\d+\]\s*/i, '')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .trim()
+      .toLowerCase();
+
+    if (params.typedText && valueChangedControls.some((c) => c.afterVal.toLowerCase().includes(params.typedText!.toLowerCase()))) {
+      const matched = valueChangedControls.find((c) => c.afterVal.toLowerCase().includes(params.typedText!.toLowerCase()))!;
+      return {
+        verified: true,
+        status: 'achieved',
+        confidence: 0.97,
+        summary: `Verified "${matched.name}" value updated to "${matched.afterVal}".`,
+        windowChanged,
+        addedControls: addedControls.slice(0, 8),
+        removedControls: removedControls.slice(0, 8),
+        verifiedBy: 'uia-diff',
+      };
+    }
+
+    if (valueChangedControls.length > 0) {
+      const first = valueChangedControls[0];
+      return {
+        verified: true,
+        status: 'achieved',
+        confidence: 0.95,
+        summary: `Verified control "${first.name}" changed state (${first.beforeVal || 'empty'} -> ${first.afterVal || 'empty'}).`,
+        windowChanged,
+        addedControls: addedControls.slice(0, 8),
+        removedControls: removedControls.slice(0, 8),
+        verifiedBy: 'uia-diff',
+      };
+    }
+
+    if (cleanTarget && removedControls.some((r) => r.toLowerCase().includes(cleanTarget))) {
+      return {
+        verified: true,
+        status: 'achieved',
+        confidence: 0.93,
+        summary: `Verified target control "${cleanTarget}" activated and dismissed/transitioned.`,
+        windowChanged,
+        addedControls: addedControls.slice(0, 8),
+        removedControls: removedControls.slice(0, 8),
+        verifiedBy: 'uia-diff',
+      };
+    }
+
+    if (windowChanged || addedControls.length >= 2) {
+      return {
+        verified: true,
+        status: 'progressed',
+        confidence: 0.9,
+        summary: windowChanged
+          ? `Active window transitioned from "${beforeTitle}" to "${afterTitle}".`
+          : `UI progressed: ${addedControls.length} new control(s) appeared (${addedControls.slice(0, 3).join(', ')}).`,
+        windowChanged,
+        addedControls: addedControls.slice(0, 8),
+        removedControls: removedControls.slice(0, 8),
+        verifiedBy: 'uia-diff',
+      };
+    }
+  }
+
+  // 3. Localized ROI + Global visual verification
+  const globalDiff = typeof params.screenDiffPct === 'number' ? params.screenDiffPct : 0;
+  const localDiff = typeof params.localDiffPct === 'number' ? params.localDiffPct : 0;
+  if (localDiff >= 2.2 || globalDiff >= 1.5) {
+    return {
+      verified: true,
+      status: 'progressed',
+      confidence: localDiff >= 5 ? 0.88 : 0.8,
+      summary: `Visual state updated (global ${globalDiff.toFixed(1)}%, local target ROI ${localDiff.toFixed(1)}%).`,
+      windowChanged,
+      verifiedBy: 'roi-visual',
+    };
+  }
+
+  // 4. Optional Vision LLM semantic verification when external provider + screenshots are present
+  const config = normalizeAiConfig(configOrKey);
+  if (isExternalProviderReady(config) && params.afterScreenshotBase64) {
+    try {
+      const images: string[] = [];
+      if (params.beforeScreenshotBase64) images.push(params.beforeScreenshotBase64);
+      images.push(params.afterScreenshotBase64);
+      const raw = await invokeExternalLlm(config, {
+        systemPrompt:
+          'Compare the before and after desktop screenshots to verify if the executed IT support action achieved its expected outcome. Return ONLY JSON: {"verified":true,"status":"achieved"|"progressed"|"no_effect"|"unexpected_dialog"|"uac_or_error","confidence":0.9,"summary":"...","nextHint":"..."}',
+        userPrompt: `GOAL: ${scrubPII(params.goal)}\nACTION: ${params.executedAction}\nTARGET: ${scrubPII(params.targetLabel || '')}\nEXPECTED: ${scrubPII(params.expectedOutcome || '')}`,
+        jsonMode: true,
+        imagesBase64: images,
+        timeoutMs: 18_000,
+      });
+      const parsed = parseJsonLoose(raw);
+      return {
+        verified: Boolean(parsed.verified),
+        status: ['achieved', 'progressed', 'no_effect', 'unexpected_dialog', 'uac_or_error'].includes(parsed.status)
+          ? parsed.status
+          : 'progressed',
+        confidence: Number(clamp01(typeof parsed.confidence === 'number' ? parsed.confidence : 0.82).toFixed(2)),
+        summary: String(parsed.summary || 'Vision LLM verified post-action screen state.'),
+        nextHint: typeof parsed.nextHint === 'string' ? parsed.nextHint : undefined,
+        windowChanged,
+        verifiedBy: 'vision-llm',
+      };
+    } catch {
+      // Fall through to deterministic no_effect
+    }
+  }
+
+  return {
+    verified: false,
+    status: 'no_effect',
+    confidence: 0.78,
+    summary: `No measurable UIA or visual change detected (global ${globalDiff.toFixed(1)}%, local ROI ${localDiff.toFixed(1)}%).`,
+    nextHint:
+      params.executedAction === 'click'
+        ? 'Try double_click, 2.5x Zoom Refine, or check if an elevated UAC window is blocking input.'
+        : 'Try an OS keyboard shortcut or deterministic remediation playbook.',
+    windowChanged,
+    addedControls: addedControls.slice(0, 5),
+    removedControls: removedControls.slice(0, 5),
+    verifiedBy: beforeTree.length > 0 || afterTree.length > 0 ? 'uia-diff' : 'roi-visual',
+  };
 }

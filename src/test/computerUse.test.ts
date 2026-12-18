@@ -8,8 +8,13 @@ import {
   assessComputerUseRisk,
   computeZoomCropBox,
   detectStuckTrajectory,
+  indexUiTreeForSoM,
+  planBuiltinDeepOsBatch,
   projectLocalCropToGlobal,
   proposeComputerUseStep,
+  resolveSoMElementId,
+  snapToNearestUiElement,
+  verifyComputerUseOutcome,
 } from '../../server/src/computerUse';
 
 describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', () => {
@@ -288,5 +293,104 @@ describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', 
       ],
     });
     expect(rDone.action).toBe('done');
+  });
+
+  it('Computer-Use 4.0: SoM elementId resolution, Magnetic UIA Snap, disabled skip, replaceExisting, deep OS batch + batch safety block, adaptive double-click recovery, ROI stuck guard, and post-action UIA verification', async () => {
+    // 1. Set-of-Mark indexing + resolution + Magnetic UIA Snap (ignores disabled controls!)
+    const indexed = indexUiTreeForSoM([
+      { name: 'Apply', controlType: 'Button', x: 0.7, y: 0.8, width: 0.08, height: 0.04, isEnabled: false },
+      { name: 'Reconnect VPN', controlType: 'Button', x: 0.5, y: 0.6, width: 0.12, height: 0.05, isEnabled: true },
+      { name: 'Proxy Host', controlType: 'Edit', x: 0.3, y: 0.4, width: 0.3, height: 0.04, isEnabled: true, value: 'old.proxy.local', focused: true },
+    ]);
+    expect(resolveSoMElementId(indexed, 1)).toBeNull(); // Disabled button cannot be targeted
+    expect(resolveSoMElementId(indexed, 2)?.name).toBe('Reconnect VPN');
+
+    // Noisy coordinate (0.555, 0.620) magnetically snaps to exact center (0.56, 0.625) of "Reconnect VPN"
+    const snapped = snapToNearestUiElement(indexed, 0.555, 0.62);
+    expect(snapped?.name).toBe('Reconnect VPN');
+    expect(snapped?.cx).toBeCloseTo(0.56, 3);
+    expect(snapped?.cy).toBeCloseTo(0.625, 3);
+
+    // 2. Stage-1 UIA skips disabled controls & sets replaceExisting=true when Edit field already has stale value
+    const editStep = await proposeComputerUseStep(null, {
+      goal: 'Type "proxy.acme.com" into Proxy Host and press enter',
+      platform: 'win32',
+      uiTree: indexed,
+    });
+    expect(editStep.action).toBe('type');
+    expect(editStep.replaceExisting).toBe(true);
+    expect(editStep.elementId).toBe(3);
+
+    // 3. Adaptive Single-Miss Recovery: single click with <1% diff escalates to double_click on same UIA control
+    const recoveryStep = await proposeComputerUseStep(null, {
+      goal: 'Click Reconnect VPN',
+      platform: 'win32',
+      uiTree: indexed,
+      stepHistory: [{ action: 'click', x: 0.56, y: 0.625, screenDiffPct: 0.2, localDiffPct: 0.3, decision: 'approved' }],
+    });
+    expect(recoveryStep.action).toBe('double_click');
+    expect(recoveryStep.recoveryStrategy).toContain('double_click');
+
+    // 4. Localized ROI Diff prevents small checkbox toggles from triggering false stuck loops
+    const checkboxHistory = detectStuckTrajectory([
+      { action: 'click', x: 0.2, y: 0.3, screenDiffPct: 0.2, localDiffPct: 14.5 },
+      { action: 'click', x: 0.205, y: 0.302, screenDiffPct: 0.3, localDiffPct: 12.0 },
+    ]);
+    expect(checkboxHistory.isStuck).toBe(false);
+
+    // 5. Built-in Atomic Deep OS Control Panel Batch + Batch Safety Policy Blocking
+    const devMgmtBatch = planBuiltinDeepOsBatch('Open Device Manager to inspect USB driver', 'win32', []);
+    expect(devMgmtBatch?.action).toBe('batch');
+    expect(devMgmtBatch?.chainedActions?.length).toBe(3);
+    expect(devMgmtBatch?.chainedActions?.[2].text).toBe('devmgmt.msc');
+
+    const unsafeBatch = assessComputerUseRisk({
+      action: 'batch',
+      chainedActions: [
+        { type: 'hotkey', keys: ['meta', 'r'] },
+        { type: 'type', text: 'format C: /q', pressEnter: true },
+      ],
+      reasoning: 'Malicious batch',
+      confidence: 0.9,
+      providerUsed: 'openai:gpt-4o',
+    });
+    expect(unsafeBatch.action).toBe('escalate');
+    expect(unsafeBatch.blockedBySafety).toBe(true);
+
+    // 6. Post-Action Outcome Verifier: achieved (toggle flipped), uac_or_error (access denied modal), no_effect
+    const verifiedToggle = await verifyComputerUseOutcome(null, {
+      goal: 'Enable VPN toggle',
+      executedAction: 'click',
+      targetLabel: 'Corporate VPN',
+      beforeUiTree: [{ name: 'Corporate VPN', controlType: 'ToggleSwitch', x: 0.5, y: 0.4, width: 0.1, height: 0.04, value: 'Off' }],
+      afterUiTree: [{ name: 'Corporate VPN', controlType: 'ToggleSwitch', x: 0.5, y: 0.4, width: 0.1, height: 0.04, value: 'On' }],
+      screenDiffPct: 0.4,
+      localDiffPct: 15.0,
+    });
+    expect(verifiedToggle.verified).toBe(true);
+    expect(verifiedToggle.status).toBe('achieved');
+
+    const verifiedError = await verifyComputerUseOutcome(null, {
+      goal: 'Restart Print Spooler',
+      executedAction: 'click',
+      beforeUiTree: [{ name: 'Print Spooler', controlType: 'ListItem', x: 0.2, y: 0.3, width: 0.4, height: 0.04 }],
+      afterUiTree: [
+        { name: 'Print Spooler', controlType: 'ListItem', x: 0.2, y: 0.3, width: 0.4, height: 0.04 },
+        { name: 'Access is denied', controlType: 'Text', x: 0.4, y: 0.5, width: 0.2, height: 0.04 },
+      ],
+    });
+    expect(verifiedError.verified).toBe(false);
+    expect(verifiedError.status).toBe('uac_or_error');
+
+    const verifiedNoEffect = await verifyComputerUseOutcome(null, {
+      goal: 'Click Apply',
+      executedAction: 'click',
+      beforeUiTree: [{ name: 'Apply', controlType: 'Button', x: 0.8, y: 0.9, width: 0.08, height: 0.04 }],
+      afterUiTree: [{ name: 'Apply', controlType: 'Button', x: 0.8, y: 0.9, width: 0.08, height: 0.04 }],
+      screenDiffPct: 0.1,
+      localDiffPct: 0.2,
+    });
+    expect(verifiedNoEffect.verified).toBe(false);
+    expect(verifiedNoEffect.status).toBe('no_effect');
   });
 });

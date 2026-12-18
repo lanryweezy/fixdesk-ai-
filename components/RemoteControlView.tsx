@@ -32,6 +32,7 @@ interface PendingComputerUseProposal {
   stepId?: string;
   action:
     | 'run_playbook'
+    | 'batch'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -59,8 +60,25 @@ interface PendingComputerUseProposal {
   fromY?: number;
   text?: string;
   pressEnter?: boolean;
+  replaceExisting?: boolean;
   key?: string;
   modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+  chainedActions?: Array<{
+    type: string;
+    x?: number;
+    y?: number;
+    text?: string;
+    pressEnter?: boolean;
+    replaceExisting?: boolean;
+    key?: string;
+    modifiers?: string[];
+    keys?: string[];
+    durationMs?: number;
+  }>;
+  elementId?: number;
+  snappedElement?: string;
+  windowTitle?: string;
+  recoveryStrategy?: string;
   scrollDeltaY?: number;
   scrollDeltaX?: number;
   waitMs?: number;
@@ -80,9 +98,25 @@ interface CopilotStepLog {
   key?: string;
   modifiers?: string[];
   screenDiffPct?: number;
+  localDiffPct?: number;
+  verificationStatus?: 'achieved' | 'progressed' | 'no_effect' | 'unexpected_dialog' | 'uac_or_error';
+  verificationSummary?: string;
   decision: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
   reasoning: string;
   summary: string;
+}
+
+interface RemoteUiTreeElement {
+  id?: number;
+  name: string;
+  controlType: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isEnabled?: boolean;
+  focused?: boolean;
+  value?: string | null;
 }
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -132,6 +166,34 @@ function captureLuminanceFingerprint(video: HTMLVideoElement | null): Uint8Array
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const luma = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
+    luma[i] = Math.round(rgba[p] * 0.299 + rgba[p + 1] * 0.587 + rgba[p + 2] * 0.114);
+  }
+  return luma;
+}
+
+function captureRoiLuminanceFingerprint(
+  video: HTMLVideoElement | null,
+  cx: number,
+  cy: number,
+  boxFrac = 0.16
+): Uint8Array | null {
+  if (!video || !video.videoWidth || !video.videoHeight) return null;
+  const half = boxFrac / 2;
+  const sx = Math.max(0, Math.min(1 - boxFrac, cx - half)) * video.videoWidth;
+  const sy = Math.max(0, Math.min(1 - boxFrac, cy - half)) * video.videoHeight;
+  const sw = Math.max(16, boxFrac * video.videoWidth);
+  const sh = Math.max(16, boxFrac * video.videoHeight);
+  const w = 32;
+  const h = 32;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
   const rgba = ctx.getImageData(0, 0, w, h).data;
   const luma = new Uint8Array(w * h);
   for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
@@ -209,6 +271,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [autoStepsRun, setAutoStepsRun] = useState(0);
   const [lastFrameBase64, setLastFrameBase64] = useState<string | undefined>(undefined);
   const [lastScreenDiffPct, setLastScreenDiffPct] = useState<number | undefined>(undefined);
+  const [lastLocalDiffPct, setLastLocalDiffPct] = useState<number | undefined>(undefined);
+  const [liveUiTree, setLiveUiTree] = useState<RemoteUiTreeElement[]>([]);
+  const [liveWindowTitle, setLiveWindowTitle] = useState<string>('');
+  const [showUiXray, setShowUiXray] = useState(false);
   const [pendingProposal, setPendingProposal] = useState<PendingComputerUseProposal | null>(null);
   const [isDraggingReticle, setIsDraggingReticle] = useState(false);
   const [orgDevices, setOrgDevices] = useState<ManagedDevice[]>([]);
@@ -219,7 +285,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   >([]);
   const [isDecomposing, setIsDecomposing] = useState(false);
   const [savedRecipes, setSavedRecipes] = useState<Array<{ id: string; name: string; goalPattern: string; steps: any[] }>>([]);
-  const uiTreeResolverRef = useRef<((elements: any[]) => void) | null>(null);
+  const uiTreeResolverRef = useRef<((res: { windowTitle: string; elements: RemoteUiTreeElement[] }) => void) | null>(null);
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -388,10 +454,17 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             return;
           }
           if (msg.channel === 'ui-tree-response' && Array.isArray(msg.payload?.elements)) {
+            const elements: RemoteUiTreeElement[] = msg.payload.elements.map((el: any, idx: number) => ({
+              ...el,
+              id: typeof el.id === 'number' ? el.id : idx + 1,
+            }));
+            const windowTitle = typeof msg.payload.windowTitle === 'string' ? msg.payload.windowTitle : '';
+            setLiveUiTree(elements);
+            setLiveWindowTitle(windowTitle);
             if (uiTreeResolverRef.current) {
               const fn = uiTreeResolverRef.current;
               uiTreeResolverRef.current = null;
-              fn(msg.payload.elements);
+              fn({ windowTitle, elements });
             }
             return;
           }
@@ -786,7 +859,27 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     addToast('Recording remote session video...', 'info');
   };
 
-  const captureGridAnnotatedFrame = useCallback((): string | undefined => {
+  const probeRemoteUiTree = useCallback(async (): Promise<{
+    windowTitle: string;
+    elements: RemoteUiTreeElement[];
+  }> => {
+    if (!peerRef.current || !isConnected) {
+      return { windowTitle: liveWindowTitle, elements: liveUiTree };
+    }
+    return new Promise((resolve) => {
+      const t = window.setTimeout(() => {
+        uiTreeResolverRef.current = null;
+        resolve({ windowTitle: '', elements: [] });
+      }, 1400);
+      uiTreeResolverRef.current = (res) => {
+        window.clearTimeout(t);
+        resolve(res);
+      };
+      sendCommand('request-ui-tree', { requestId: `UIA-${Date.now()}` });
+    });
+  }, [isConnected, liveUiTree, liveWindowTitle, sendCommand]);
+
+  const captureGridAnnotatedFrame = useCallback((uiTreeForSom?: RemoteUiTreeElement[]): string | undefined => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return undefined;
     const canvas = document.createElement('canvas');
@@ -799,10 +892,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
     // Draw subtle 10x10 normalized coordinate grid (0.1 .. 0.9) for precision VLM click grounding
-    ctx.strokeStyle = 'rgba(37, 99, 235, 0.35)';
+    ctx.strokeStyle = 'rgba(37, 99, 235, 0.30)';
     ctx.lineWidth = 1;
     ctx.font = 'bold 11px monospace';
-    ctx.fillStyle = 'rgba(37, 99, 235, 0.95)';
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.92)';
     for (let i = 1; i <= 9; i++) {
       const frac = i / 10;
       const gx = Math.round(canvas.width * frac);
@@ -818,6 +911,29 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       ctx.lineTo(canvas.width, gy);
       ctx.stroke();
       ctx.fillText(frac.toFixed(1), 3, gy - 3);
+    }
+
+    // Computer-Use 4.0: Draw Set-of-Mark (SoM) numbered bounding boxes [1]..[N] for interactive UIA elements
+    if (Array.isArray(uiTreeForSom) && uiTreeForSom.length > 0) {
+      ctx.font = 'bold 10px monospace';
+      for (const el of uiTreeForSom.slice(0, 50)) {
+        if (el.isEnabled === false || !el.width || !el.height) continue;
+        const bx = Math.round(el.x * canvas.width);
+        const by = Math.round(el.y * canvas.height);
+        const bw = Math.max(8, Math.round(el.width * canvas.width));
+        const bh = Math.max(8, Math.round(el.height * canvas.height));
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, bw, bh);
+        const tag = String(el.id ?? '');
+        if (tag) {
+          const tw = Math.max(16, tag.length * 7 + 6);
+          ctx.fillStyle = '#059669';
+          ctx.fillRect(bx, Math.max(0, by - 13), tw, 13);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillText(tag, bx + 3, Math.max(10, by - 3));
+        }
+      }
     }
     return canvas.toDataURL('image/png');
   }, []);
@@ -876,32 +992,22 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
     async (
       overrideLog?: CopilotStepLog[],
       overrideDiff?: number,
-      allowAutoChain = false
+      allowAutoChain = false,
+      overrideLocalDiff?: number
     ) => {
       if (!apiClient || !copilotGoal.trim()) return;
       cancelAutoCountdown();
       setIsPlanningStep(true);
       setPendingProposal(null);
       try {
-        const screenshotBase64 = captureGridAnnotatedFrame();
-        // Item #11: Probe live remote OS Accessibility / UIA tree over WebRTC (1.2s fast timeout)
-        let uiTree: any[] | undefined;
-        if (peerRef.current && isConnected) {
-          uiTree = await new Promise<any[] | undefined>((resolve) => {
-            const t = window.setTimeout(() => {
-              uiTreeResolverRef.current = null;
-              resolve(undefined);
-            }, 1200);
-            uiTreeResolverRef.current = (els) => {
-              window.clearTimeout(t);
-              resolve(els.length > 0 ? els : undefined);
-            };
-            sendCommand('request-ui-tree', { requestId: `UIA-${Date.now()}` });
-          });
-        }
+        // Computer-Use 4.0: Probe live remote OS Accessibility / UIA tree FIRST so we can render Set-of-Mark tags
+        const probe = await probeRemoteUiTree();
+        const uiTree = probe.elements.length > 0 ? probe.elements : undefined;
+        const windowTitle = probe.windowTitle || undefined;
+        const screenshotBase64 = captureGridAnnotatedFrame(uiTree);
         const history = overrideLog || copilotLog;
         const vid = videoRef.current;
-        const proposal = await apiClient.proposeComputerUseStep({
+        let proposal = await apiClient.proposeComputerUseStep({
           goal: copilotGoal.trim(),
           platform: copilotPlatform,
           screenshotBase64,
@@ -916,18 +1022,59 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             key: h.key,
             modifiers: h.modifiers,
             screenDiffPct: h.screenDiffPct,
+            localDiffPct: h.localDiffPct,
             decision: h.decision,
             reasoning: h.reasoning,
           })),
           lastScreenDiffPct: overrideDiff ?? lastScreenDiffPct,
+          lastLocalDiffPct: overrideLocalDiff ?? lastLocalDiffPct,
           screenResolution:
             vid?.videoWidth && vid?.videoHeight
               ? { width: vid.videoWidth, height: vid.videoHeight }
               : undefined,
           uiTree,
+          windowTitle,
           sessionId: copilotSessionId,
           ticketId,
         });
+
+        // Computer-Use 4.0: Automatic Stage-2 2.5x Zoom Refinement for small/low-confidence vision targets
+        if (
+          proposal.needsZoomRefine &&
+          proposal.zoomBox &&
+          typeof proposal.x === 'number' &&
+          typeof proposal.y === 'number' &&
+          !proposal.providerUsed.startsWith('builtin') &&
+          !proposal.providerUsed.startsWith('os-uia') &&
+          !proposal.providerUsed.startsWith('org-recipe')
+        ) {
+          const croppedScreenshotBase64 = captureZoomedCropFrame(proposal.zoomBox);
+          if (croppedScreenshotBase64) {
+            try {
+              const refined = await apiClient.refineComputerUseTarget({
+                goal: copilotGoal.trim(),
+                targetLabel: proposal.targetLabel || proposal.reasoning,
+                cropBox: proposal.zoomBox,
+                croppedScreenshotBase64,
+                initialX: proposal.x,
+                initialY: proposal.y,
+              });
+              if (refined.refinedByVision) {
+                proposal = {
+                  ...proposal,
+                  x: refined.x,
+                  y: refined.y,
+                  confidence: refined.confidence,
+                  needsZoomRefine: false,
+                  reasoning: `${proposal.reasoning} [Auto 2.5x Zoom Refined: ${refined.reasoning}]`,
+                };
+              }
+            } catch {
+              // Keep Stage-1 proposal if Stage-2 times out
+            }
+          }
+        }
+
         setLastFrameBase64(screenshotBase64);
         setPendingProposal(proposal);
 
@@ -965,12 +1112,15 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       copilotLog,
       lastFrameBase64,
       lastScreenDiffPct,
+      lastLocalDiffPct,
       copilotSessionId,
       ticketId,
       copilotMode,
       autoStepsRun,
       cancelAutoCountdown,
+      probeRemoteUiTree,
       captureGridAnnotatedFrame,
+      captureZoomedCropFrame,
       addToast,
     ]
   );
@@ -1021,6 +1171,12 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       cancelAutoCountdown();
       const p = pendingProposal;
       const beforeLuma = captureLuminanceFingerprint(videoRef.current);
+      const beforeRoi =
+        typeof p.x === 'number' && typeof p.y === 'number'
+          ? captureRoiLuminanceFingerprint(videoRef.current, p.x, p.y)
+          : null;
+      const beforeUiSnapshot = [...liveUiTree];
+      const beforeWinTitle = liveWindowTitle;
 
       let summary = '';
       // Item #14: Show 550ms blue pre-click ring on remote employee screen before spatial clicks
@@ -1032,7 +1188,13 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         sendCommand('click-preview', { x: p.x, y: p.y, label: p.targetLabel });
         await new Promise((r) => setTimeout(r, 550));
       }
-      if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
+      if (p.action === 'batch' && Array.isArray(p.chainedActions) && p.chainedActions.length > 0) {
+        sendCommand('robot-input-action', {
+          type: 'batch',
+          actions: p.chainedActions,
+        });
+        summary = `BATCH (${p.chainedActions.length} atomic steps: ${p.targetLabel || 'sequence'})`;
+      } else if (p.action === 'click' && typeof p.x === 'number' && typeof p.y === 'number') {
         sendCommand('robot-input-action', { type: 'click', button: 'left', x: p.x, y: p.y });
         summary = `CLICK (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
       } else if (p.action === 'double_click' && typeof p.x === 'number' && typeof p.y === 'number') {
@@ -1063,9 +1225,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           text: p.text,
           x: p.x,
           y: p.y,
+          replaceExisting: Boolean(p.replaceExisting),
           pressEnter: Boolean(p.pressEnter),
         });
-        summary = `TYPE "${p.text.slice(0, 32)}"${p.pressEnter ? ' + Enter' : ''}`;
+        summary = `TYPE ${p.replaceExisting ? '[CLEAR] ' : ''}"${p.text.slice(0, 32)}"${p.pressEnter ? ' + Enter' : ''}`;
       } else if (p.action === 'hotkey' && (p.key || (p.modifiers && p.modifiers.length > 0))) {
         sendCommand('robot-input-action', {
           type: 'hotkey',
@@ -1125,18 +1288,50 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         setAutoStepsRun((n) => n + 1);
       }
 
-      // Wait briefly for remote UI to update, then compute visual screen delta %
+      // Wait briefly for remote UI to update, then compute global + localized ROI diff and run UIA post-action verifier
       const isTerminal = p.action === 'done' || p.action === 'escalate' || p.action === 'run_playbook';
       let screenDiffPct: number | undefined = undefined;
+      let localDiffPct: number | undefined = undefined;
+      let verificationStatus: CopilotStepLog['verificationStatus'] = undefined;
+      let verificationSummary: string | undefined = undefined;
       if (!isTerminal) {
         setIsVerifyingAction(true);
-        await new Promise((r) => setTimeout(r, p.action === 'wait' ? Math.min(2500, p.waitMs || 1000) : 1100));
+        await new Promise((r) =>
+          setTimeout(r, p.action === 'wait' ? Math.min(2500, p.waitMs || 1000) : p.action === 'batch' ? 1400 : 1050)
+        );
         const afterLuma = captureLuminanceFingerprint(videoRef.current);
         screenDiffPct = computeFrameDiffPct(beforeLuma, afterLuma);
+        if (beforeRoi && typeof p.x === 'number' && typeof p.y === 'number') {
+          const afterRoi = captureRoiLuminanceFingerprint(videoRef.current, p.x, p.y);
+          localDiffPct = computeFrameDiffPct(beforeRoi, afterRoi);
+        }
+        const afterProbe = await probeRemoteUiTree();
+        if (apiClient) {
+          try {
+            const ver = await apiClient.verifyComputerUseOutcome({
+              goal: copilotGoal.trim(),
+              executedAction: p.action,
+              targetLabel: p.targetLabel,
+              expectedOutcome: p.expectedOutcome,
+              typedText: p.text,
+              beforeWindowTitle: beforeWinTitle,
+              afterWindowTitle: afterProbe.windowTitle,
+              beforeUiTree: beforeUiSnapshot,
+              afterUiTree: afterProbe.elements,
+              screenDiffPct,
+              localDiffPct,
+            });
+            verificationStatus = ver.status;
+            verificationSummary = ver.summary;
+          } catch {
+            // Non-blocking verification fallback
+          }
+        }
         setIsVerifyingAction(false);
       }
 
       setLastScreenDiffPct(screenDiffPct);
+      setLastLocalDiffPct(localDiffPct);
       const entry: CopilotStepLog = {
         action: p.action,
         targetLabel: p.targetLabel,
@@ -1146,9 +1341,16 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         key: p.key,
         modifiers: p.modifiers,
         screenDiffPct,
+        localDiffPct,
+        verificationStatus,
+        verificationSummary,
         decision,
         reasoning: p.reasoning,
-        summary: `${summary}${typeof screenDiffPct === 'number' ? ` [Delta ${screenDiffPct}%]` : ''}`,
+        summary: `${summary}${
+          typeof screenDiffPct === 'number'
+            ? ` [Delta ${screenDiffPct}%${typeof localDiffPct === 'number' ? ` / ROI ${localDiffPct}%` : ''}]`
+            : ''
+        }`,
       };
       const nextLog = [...copilotLog, entry];
       setCopilotLog(nextLog);
@@ -1166,19 +1368,29 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       }
 
       if (!isTerminal) {
+        const toastMsg = verificationSummary
+          ? `${verificationStatus?.toUpperCase()}: ${verificationSummary}`
+          : typeof screenDiffPct === 'number'
+          ? `Executed ${p.action} (Delta ${screenDiffPct}%)`
+          : `Executed ${p.action} on remote machine`;
         addToast(
-          typeof screenDiffPct === 'number'
-            ? screenDiffPct >= 1.2
-              ? `Executed ${p.action} — Verified UI change (${screenDiffPct}%)`
-              : `Executed ${p.action} — Low visual change (${screenDiffPct}%), verify target`
-            : `Executed ${p.action} on remote machine`,
-          typeof screenDiffPct === 'number' && screenDiffPct < 1.2 ? 'info' : 'success'
+          toastMsg,
+          verificationStatus === 'uac_or_error'
+            ? 'error'
+            : verificationStatus === 'no_effect'
+            ? 'info'
+            : 'success'
         );
       }
 
-      // If in Guided Auto-Run mode and not terminal, automatically plan the next step
-      if (copilotMode === 'guided_auto' && !isTerminal && autoStepsRun < 7) {
-        void handlePlanCopilotStep(nextLog, screenDiffPct, true);
+      // If in Guided Auto-Run mode and not terminal (and not blocked by UAC/Error dialog), plan the next step
+      if (
+        copilotMode === 'guided_auto' &&
+        !isTerminal &&
+        verificationStatus !== 'uac_or_error' &&
+        autoStepsRun < 7
+      ) {
+        void handlePlanCopilotStep(nextLog, screenDiffPct, true, localDiffPct);
       }
     },
     [
@@ -1187,9 +1399,13 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       sendCommand,
       apiClient,
       selectedDeviceId,
+      copilotGoal,
       copilotLog,
       copilotMode,
       autoStepsRun,
+      liveUiTree,
+      liveWindowTitle,
+      probeRemoteUiTree,
       handlePlanCopilotStep,
       addToast,
     ]
@@ -1580,6 +1796,52 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 </svg>
               )}
 
+              {/* Interactive UIA X-Ray Bounding Box Overlay (Computer-Use 4.0) */}
+              {showUiXray && liveUiTree.length > 0 && (
+                <div className="absolute inset-0 pointer-events-none">
+                  {liveUiTree.slice(0, 45).map((el, idx) => {
+                    const disabled = el.isEnabled === false;
+                    return (
+                      <button
+                        key={`${el.id || idx}-${el.name}`}
+                        type="button"
+                        disabled={disabled}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          const cx = Number(Math.max(0, Math.min(1, el.x + el.width / 2)).toFixed(4));
+                          const cy = Number(Math.max(0, Math.min(1, el.y + el.height / 2)).toFixed(4));
+                          sendCommand('click-preview', { x: cx, y: cy, label: el.name });
+                          setTimeout(() => {
+                            sendCommand('robot-input-action', { type: 'click', button: 'left', x: cx, y: cy });
+                          }, 300);
+                          addToast(`UIA X-Ray clicked [#${el.id || idx + 1}] ${el.name}`, 'success');
+                        }}
+                        style={{
+                          left: `${el.x * 100}%`,
+                          top: `${el.y * 100}%`,
+                          width: `${el.width * 100}%`,
+                          height: `${el.height * 100}%`,
+                        }}
+                        title={`[#${el.id || idx + 1}] ${el.controlType}: ${el.name}${disabled ? ' (Disabled)' : ' — Click to target'}`}
+                        className={`pointer-events-auto absolute border text-left transition-colors ${
+                          disabled
+                            ? 'border-zinc-400/50 bg-zinc-500/10 cursor-not-allowed'
+                            : 'border-emerald-500/80 bg-emerald-500/10 hover:bg-emerald-500/25 cursor-pointer'
+                        }`}
+                      >
+                        <span
+                          className={`absolute -top-3.5 left-0 px-1 text-[9px] font-mono leading-tight rounded-sm ${
+                            disabled ? 'bg-zinc-600 text-zinc-200' : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {el.id || idx + 1}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Hotkey / Key HUD Preview */}
               {pendingProposal && (pendingProposal.action === 'hotkey' || pendingProposal.action === 'key') && (
                 <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-md bg-[#111113]/95 border border-[#2563EB] text-white font-mono text-xs">
@@ -1607,10 +1869,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 2.0 Co-Pilot
+                    Computer-Use 4.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Grid-grounded vision, 2.5x zoom refine, visual diff verification, and risk guardrails.
+                    Set-of-Mark UIA grounding, atomic OS batches, auto 2.5x zoom, and post-action verification.
                   </p>
                 </div>
                 <select
@@ -1623,6 +1885,47 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <option value="darwin">macOS</option>
                   <option value="linux">Linux</option>
                 </select>
+              </div>
+
+              {/* Live UIA X-Ray Controls & Active Window Telemetry */}
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono">
+                <div className="truncate text-[#52525B] dark:text-[#A1A1AA]" title={liveWindowTitle || 'Active remote window'}>
+                  {liveWindowTitle ? `Win: ${liveWindowTitle}` : 'UIA Probe'} ({liveUiTree.length} controls)
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await probeRemoteUiTree();
+                      addToast(
+                        res.elements.length > 0
+                          ? `Detected ${res.elements.length} OS UIA controls${res.windowTitle ? ` in "${res.windowTitle}"` : ''}`
+                          : 'No OS UIA elements returned (desktop Electron agent required)',
+                        'info'
+                      );
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5]"
+                  >
+                    Scan UIA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !showUiXray;
+                      setShowUiXray(next);
+                      if (next && liveUiTree.length === 0) {
+                        await probeRemoteUiTree();
+                      }
+                    }}
+                    className={`px-1.5 py-0.5 rounded border ${
+                      showUiXray
+                        ? 'border-emerald-500 bg-emerald-600 text-white'
+                        : 'border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5]'
+                    }`}
+                  >
+                    X-Ray {showUiXray ? 'ON' : 'OFF'}
+                  </button>
+                </div>
               </div>
 
               {/* Execution Safety Mode Toggle */}
@@ -1823,9 +2126,26 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
                   {pendingProposal.text && (
                     <code className="block px-2 py-1 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[11px] break-all">
+                      {pendingProposal.replaceExisting ? '[CLEAR] ' : ''}
                       {pendingProposal.text}
                       {pendingProposal.pressEnter ? ' [ENTER]' : ''}
                     </code>
+                  )}
+
+                  {pendingProposal.action === 'batch' && Array.isArray(pendingProposal.chainedActions) && (
+                    <div className="p-2 rounded bg-[#0E0E11] text-[#E4E4E7] font-mono text-[10px] space-y-0.5">
+                      <div className="text-[#A1A1AA] uppercase">
+                        Atomic Batch ({pendingProposal.chainedActions.length} steps)
+                      </div>
+                      {pendingProposal.chainedActions.map((sub, idx) => (
+                        <div key={idx}>
+                          {idx + 1}. {sub.type.toUpperCase()}
+                          {sub.keys ? ` [${sub.keys.join('+')}]` : ''}
+                          {sub.text ? ` "${sub.text}"${sub.pressEnter ? ' + Enter' : ''}` : ''}
+                          {sub.durationMs ? ` ${sub.durationMs}ms` : ''}
+                        </div>
+                      ))}
+                    </div>
                   )}
 
                   {(pendingProposal.action === 'hotkey' || pendingProposal.action === 'key') && (
@@ -1946,13 +2266,14 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   {typeof lastScreenDiffPct === 'number' && (
                     <div className="text-[10px] font-mono text-[#71717A]">
                       Last UI Delta: {lastScreenDiffPct}%
+                      {typeof lastLocalDiffPct === 'number' ? ` (Target ROI ${lastLocalDiffPct}%)` : ''}
                     </div>
                   )}
                   <div className="space-y-1 max-h-44 overflow-y-auto">
                     {copilotLog.map((s, i) => (
                       <div
                         key={i}
-                        className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] px-2 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B]"
+                        className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] bg-[#FAF9F7] dark:bg-[#18181B] px-2 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] space-y-0.5"
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="truncate">
@@ -1962,6 +2283,19 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                             {s.decision}
                           </span>
                         </div>
+                        {s.verificationStatus && (
+                          <div
+                            className={`text-[10px] font-sans ${
+                              s.verificationStatus === 'uac_or_error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : s.verificationStatus === 'no_effect'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            [{s.verificationStatus.toUpperCase()}] {s.verificationSummary}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

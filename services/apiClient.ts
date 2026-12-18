@@ -651,12 +651,26 @@ export class FixDeskApiClient {
       key?: string;
       modifiers?: string[];
       screenDiffPct?: number;
+      localDiffPct?: number;
       decision?: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
       reasoning?: string;
     }>;
     lastScreenDiffPct?: number;
+    lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
-    uiTree?: Array<{ name: string; controlType: string; x: number; y: number; width: number; height: number }>;
+    uiTree?: Array<{
+      id?: number;
+      name: string;
+      controlType: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      isEnabled?: boolean;
+      focused?: boolean;
+      value?: string | null;
+    }>;
+    windowTitle?: string;
     sessionId?: string;
     ticketId?: string;
   }) {
@@ -664,6 +678,7 @@ export class FixDeskApiClient {
       stepId?: string;
       action:
         | 'run_playbook'
+        | 'batch'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -691,8 +706,25 @@ export class FixDeskApiClient {
       fromY?: number;
       text?: string;
       pressEnter?: boolean;
+      replaceExisting?: boolean;
       key?: string;
       modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+      chainedActions?: Array<{
+        type: string;
+        x?: number;
+        y?: number;
+        text?: string;
+        pressEnter?: boolean;
+        replaceExisting?: boolean;
+        key?: string;
+        modifiers?: string[];
+        keys?: string[];
+        durationMs?: number;
+      }>;
+      elementId?: number;
+      snappedElement?: string;
+      windowTitle?: string;
+      recoveryStrategy?: string;
       scrollDeltaY?: number;
       scrollDeltaX?: number;
       waitMs?: number;
@@ -702,6 +734,37 @@ export class FixDeskApiClient {
       stuckWarning?: string;
       providerUsed: string;
     }>('/api/ai/computer-use-step', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  verifyComputerUseOutcome(payload: {
+    goal: string;
+    executedAction: string;
+    targetLabel?: string;
+    expectedOutcome?: string;
+    typedText?: string;
+    beforeWindowTitle?: string;
+    afterWindowTitle?: string;
+    beforeUiTree?: Array<any>;
+    afterUiTree?: Array<any>;
+    screenDiffPct?: number;
+    localDiffPct?: number;
+    beforeScreenshotBase64?: string;
+    afterScreenshotBase64?: string;
+  }) {
+    return this.request<{
+      verified: boolean;
+      status: 'achieved' | 'progressed' | 'no_effect' | 'unexpected_dialog' | 'uac_or_error';
+      confidence: number;
+      summary: string;
+      nextHint?: string;
+      windowChanged?: boolean;
+      addedControls?: string[];
+      removedControls?: string[];
+      errorIndicators?: string[];
+      verifiedBy: 'uia-diff' | 'roi-visual' | 'vision-llm';
+    }>('/api/ai/computer-use-verify', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

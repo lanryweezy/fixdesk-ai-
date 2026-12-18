@@ -29,6 +29,8 @@ struct InputAction {
     keys: Option<Vec<String>>,
     text: Option<String>,
     press_enter: Option<bool>,
+    replace_existing: Option<bool>,
+    actions: Option<Vec<InputAction>>,
     delta_x: Option<i32>,
     delta_y: Option<i32>,
     duration_ms: Option<u64>,
@@ -378,6 +380,19 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                     .map_err(|e| format!("Failed to click before typing: {e}"))?;
                 thread::sleep(Duration::from_millis(60));
             }
+            if action.replace_existing.unwrap_or(false) {
+                let select_all_mod = if cfg!(target_os = "macos") {
+                    "meta"
+                } else {
+                    "ctrl"
+                };
+                execute_hotkey_chord(enigo, &[select_all_mod.to_string(), "a".to_string()])?;
+                thread::sleep(Duration::from_millis(30));
+                enigo
+                    .key(Key::Backspace, Direction::Click)
+                    .map_err(|e| format!("Failed to clear existing text: {e}"))?;
+                thread::sleep(Duration::from_millis(30));
+            }
             enigo
                 .text(text)
                 .map_err(|e| format!("Failed to type text: {e}"))?;
@@ -386,6 +401,23 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 enigo
                     .key(Key::Return, Direction::Click)
                     .map_err(|e| format!("Failed to press Enter after typing: {e}"))?;
+            }
+            Ok(())
+        }
+        "batch" => {
+            let sub_actions = action
+                .actions
+                .as_ref()
+                .ok_or_else(|| "Missing 'actions' array for batch".to_string())?;
+            if sub_actions.is_empty() || sub_actions.len() > 12 {
+                return Err("Batch must contain between 1 and 12 actions".to_string());
+            }
+            for sub in sub_actions {
+                if sub.action_type == "batch" {
+                    return Err("Nested batch actions are not allowed".to_string());
+                }
+                execute_action_inner(enigo, sub)?;
+                thread::sleep(Duration::from_millis(25));
             }
             Ok(())
         }
@@ -449,6 +481,21 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 return Err("Missing 'text' field for type action".to_string());
             }
         }
+        "batch" => {
+            let sub_actions = action
+                .actions
+                .as_ref()
+                .ok_or_else(|| "Missing 'actions' array for batch".to_string())?;
+            if sub_actions.is_empty() || sub_actions.len() > 12 {
+                return Err("Batch must contain between 1 and 12 actions".to_string());
+            }
+            for sub in sub_actions {
+                if sub.action_type == "batch" {
+                    return Err("Nested batch actions are not allowed".to_string());
+                }
+                validate_dry_run(sub)?;
+            }
+        }
         "click" | "right_click" | "double_click" | "mouse_down" | "mouse_up" | "scroll"
         | "wait" => {}
         other => return Err(format!("Unknown input action type: {other}")),
@@ -483,7 +530,7 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
     }
 }
 
-fn dump_os_ui_tree(display_w: i32, display_h: i32) -> Vec<serde_json::Value> {
+fn dump_os_ui_tree(display_w: i32, display_h: i32) -> (String, Vec<serde_json::Value>) {
     let sw = display_w.max(1);
     let sh = display_h.max(1);
     if cfg!(target_os = "windows") {
@@ -508,7 +555,8 @@ if ($null -eq $win) {{
     }}
   }} catch {{}}
 }}
-if ($null -eq $win) {{ Write-Output '[]'; exit 0 }}
+if ($null -eq $win) {{ Write-Output '{{"windowTitle":"","elements":[]}}'; exit 0 }}
+$winTitle = [string]($win.Current.Name)
 $ctProp = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
 $types = @(
   [System.Windows.Automation.ControlType]::Button,
@@ -538,6 +586,19 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
     $r = $el.Current.BoundingRectangle
     if ($name -and $r.Width -gt 4 -and $r.Height -gt 4 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X)) {{
       $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','')
+      $val = $null
+      if (-not $el.Current.IsPassword) {{
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+          $rawVal = [string]$vp.Current.Value
+          if ($rawVal) {{ $val = $rawVal.Substring(0, [Math]::Min($rawVal.Length, 60)) }}
+        }} else {{
+          $tp = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
+            $val = [string]$tp.Current.ToggleState
+          }}
+        }}
+      }}
       $out += [PSCustomObject]@{{
         name = $name.Substring(0, [Math]::Min($name.Length, 90))
         controlType = $ct
@@ -545,11 +606,15 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
         y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.Y / $sh)), 4)
         width = [Math]::Round([Math]::Min(1, $r.Width / $sw), 4)
         height = [Math]::Round([Math]::Min(1, $r.Height / $sh), 4)
+        isEnabled = [bool]$el.Current.IsEnabled
+        focused = [bool]$el.Current.HasKeyboardFocus
+        value = $val
       }}
     }}
   }} catch {{}}
 }}
-if ($out.Count -eq 0) {{ Write-Output '[]' }} else {{ ConvertTo-Json -InputObject @($out) -Compress }}
+$payload = [PSCustomObject]@{{ windowTitle = $winTitle; elements = @($out) }}
+ConvertTo-Json -InputObject $payload -Depth 4 -Compress
 "#
         );
         if let Ok(output) = std::process::Command::new("powershell")
@@ -558,11 +623,17 @@ if ($out.Count -eq 0) {{ Write-Output '[]' }} else {{ ConvertTo-Json -InputObjec
         {
             let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
-                if let Some(arr) = val.as_array() {
-                    return arr.clone();
-                } else if val.is_object() {
-                    return vec![val];
-                }
+                let title = val
+                    .get("windowTitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let elems = val
+                    .get("elements")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                return (title, elems);
             }
         }
     } else if cfg!(target_os = "macos") {
@@ -571,7 +642,9 @@ if ($out.Count -eq 0) {{ Write-Output '[]' }} else {{ ConvertTo-Json -InputObjec
 const se = Application('System Events');
 const front = se.applicationProcesses.whose({{ frontmost: true }})[0];
 const out = [];
+let winTitle = '';
 if (front && front.windows.length > 0) {{
+  try {{ winTitle = String(front.windows[0].name() || front.name() || ''); }} catch (_) {{}}
   const elems = front.windows[0].entireContents();
   for (let i = 0; i < elems.length && out.length < 160; i++) {{
     try {{
@@ -581,6 +654,10 @@ if (front && front.windows.length > 0) {{
       if (!title) continue;
       const pos = e.position();
       const sz = e.size();
+      let isEnabled = true;
+      try {{ isEnabled = Boolean(e.enabled()); }} catch (_) {{}}
+      let focused = false;
+      try {{ focused = Boolean(e.focused()); }} catch (_) {{}}
       if (sz[0] > 4 && sz[1] > 4) {{
         out.push({{
           name: title.slice(0, 90),
@@ -588,13 +665,15 @@ if (front && front.windows.length > 0) {{
           x: Math.round(Math.max(0, Math.min(1, pos[0] / {sw})) * 10000) / 10000,
           y: Math.round(Math.max(0, Math.min(1, pos[1] / {sh})) * 10000) / 10000,
           width: Math.round(Math.min(1, sz[0] / {sw}) * 10000) / 10000,
-          height: Math.round(Math.min(1, sz[1] / {sh}) * 10000) / 10000
+          height: Math.round(Math.min(1, sz[1] / {sh}) * 10000) / 10000,
+          isEnabled,
+          focused
         }});
       }}
     }} catch (_) {{}}
   }}
 }}
-JSON.stringify(out);
+JSON.stringify({{ windowTitle: winTitle, elements: out }});
 "#
         );
         if let Ok(output) = std::process::Command::new("osascript")
@@ -603,13 +682,21 @@ JSON.stringify(out);
         {
             let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
-                if let Some(arr) = val.as_array() {
-                    return arr.clone();
-                }
+                let title = val
+                    .get("windowTitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let elems = val
+                    .get("elements")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                return (title, elems);
             }
         }
     }
-    Vec::new()
+    (String::new(), Vec::new())
 }
 
 fn main() {
@@ -629,15 +716,16 @@ fn main() {
     };
 
     if ui_tree {
-        // Item #11: Read native OS Accessibility / Windows UI Automation elements in normalized [0..1] coords
+        // Item #11 + CU 4.0: Read native OS Accessibility / Windows UI Automation elements + active window title
         let (dw, dh) = enigo.main_display().unwrap_or((1920, 1080));
-        let elements = dump_os_ui_tree(dw, dh);
+        let (window_title, elements) = dump_os_ui_tree(dw, dh);
         println!(
             "{}",
             serde_json::to_string(&serde_json::json!({
                 "ok": true,
                 "platform": std::env::consts::OS,
                 "display": [dw, dh],
+                "windowTitle": window_title,
                 "count": elements.len(),
                 "elements": elements
             }))
@@ -662,6 +750,8 @@ fn main() {
                 keys: None,
                 text: None,
                 press_enter: None,
+                replace_existing: None,
+                actions: None,
                 delta_x: None,
                 delta_y: None,
                 duration_ms: None,
@@ -777,5 +867,23 @@ mod tests {
         let wait: InputAction =
             serde_json::from_str(r#"{"type":"wait","durationMs":1200}"#).expect("valid wait json");
         assert!(validate_dry_run(&wait).is_ok());
+
+        let replace_type: InputAction = serde_json::from_str(
+            r#"{"type":"type","text":"mail.acme.com","replaceExisting":true,"pressEnter":true}"#,
+        )
+        .expect("valid replace_existing type json");
+        assert!(validate_dry_run(&replace_type).is_ok());
+
+        let batch: InputAction = serde_json::from_str(
+            r#"{"type":"batch","actions":[{"type":"hotkey","keys":["meta","r"]},{"type":"wait","durationMs":300},{"type":"type","text":"ncpa.cpl","pressEnter":true}]}"#,
+        )
+        .expect("valid batch json");
+        assert!(validate_dry_run(&batch).is_ok());
+
+        let nested_batch: InputAction = serde_json::from_str(
+            r#"{"type":"batch","actions":[{"type":"batch","actions":[{"type":"wait","durationMs":100}]}]}"#,
+        )
+        .expect("nested batch json");
+        assert!(validate_dry_run(&nested_batch).is_err());
     }
 }
