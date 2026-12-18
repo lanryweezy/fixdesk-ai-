@@ -39,12 +39,20 @@ import {
   getPlaybookCommandsForPlatform,
 } from './playbooks';
 import {
+  applyRecipeTemplate,
+  assessComputerUseRisk,
   decomposeComputerUseGoal,
+  extractGoalParameters,
   proposeComputerUseStep,
   refineComputerUseTarget,
   verifyComputerUseOutcome,
 } from './computerUse';
 import { runComputerUseBenchmark } from './computerUseRunner';
+import {
+  classifySupportDecision,
+  exportDecisionClassifierDataset,
+  runDecisionClassifierBenchmark,
+} from './decisionEngine';
 import {
   buildOidcAuthorizeUrl,
   discoverOidcMetadata,
@@ -247,6 +255,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   ensureIdentityConnectorTable(db);
   const app = express();
   const httpServer = http.createServer(app);
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
   const realtime = new RealtimeHub(httpServer, db);
 
   ensureBillingTables(db);
@@ -2794,6 +2804,40 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     }
   );
 
+  // 4-Way AI Decision Engine & Intent Classifier (KB vs Rust Device Playbook vs Computer-Use vs IT Admin)
+  app.post('/api/ai/classify-decision', requireAuth, async (req, res) => {
+    const { title = '', message = '', channel = 'skype', hasOnlineDevice, devicePlatform, previousAttempts } =
+      req.body || {};
+    if (!String(title).trim() && !String(message).trim()) {
+      res.status(400).json({ error: 'message or title is required.' });
+      return;
+    }
+    const cfg = getOrgAiConfig(req.auth!.orgId);
+    const result = await classifySupportDecision(db, req.auth!.orgId, {
+      title: String(title),
+      message: String(message),
+      channel,
+      hasOnlineDevice: Boolean(hasOnlineDevice),
+      devicePlatform: typeof devicePlatform === 'string' ? devicePlatform : undefined,
+      previousAttempts: typeof previousAttempts === 'number' ? previousAttempts : 0,
+      classifierUrl: cfg.provider === 'colab_gpu' ? cfg.baseUrl : null,
+      classifierToken: cfg.provider === 'colab_gpu' ? cfg.apiKey : null,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/ai/decision-benchmark', requireAuth, requireRoles('technician', 'org_admin'), async (req, res) => {
+    const report = await runDecisionClassifierBenchmark(db, req.auth!.orgId);
+    res.json(report);
+  });
+
+  app.get('/api/ai/decision-export-dataset', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
+    const jsonl = exportDecisionClassifierDataset(db, req.auth!.orgId);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixdesk-decision-dataset.jsonl"');
+    res.send(jsonl);
+  });
+
   // Computer-Use 5.0: Export verified trajectories as JSONL for Google Colab QLoRA fine-tuning
   app.get(
     '/api/ai/computer-use-export-dataset',
@@ -2848,6 +2892,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       findFirstFile(tauriMsiDir, '.msi') ||
       (fs.existsSync(path.join(cwd, 'src-tauri/target/release/fixdesk-desktop.exe'))
         ? path.join(cwd, 'src-tauri/target/release/fixdesk-desktop.exe')
+        : fs.existsSync(path.join(cwd, 'sidecars/fixdesk-desktop/target/release/fixdesk-desktop.exe'))
+        ? path.join(cwd, 'sidecars/fixdesk-desktop/target/release/fixdesk-desktop.exe')
         : null);
 
     const catalog = [
@@ -3645,6 +3691,154 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     );
     res.json({ ok: true });
   });
+
+  // Computer-Use 6.5: Parameterized Recipe Dry-Run Preview ({{host}}, {{email}}, {{value}} + per-step risk audit)
+  app.post(
+    '/api/computer-use/recipes/:id/preview',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const recipes = listComputerUseRecipes(db, req.auth!.orgId);
+      const recipe = recipes.find((r) => r.id === req.params.id);
+      if (!recipe) {
+        res.status(404).json({ error: 'Recipe not found.' });
+        return;
+      }
+      const sampleGoal = String(req.body?.goal || recipe.goalPattern);
+      const params = extractGoalParameters(sampleGoal);
+      const previewSteps = recipe.steps.map((step, idx) => {
+        const resolvedText = applyRecipeTemplate(step.text, params);
+        const resolvedLabel = applyRecipeTemplate(step.label, params);
+        const assessed = assessComputerUseRisk({
+          action: (step.type as any) || 'click',
+          x: step.x,
+          y: step.y,
+          text: resolvedText,
+          key: step.key,
+          targetLabel: resolvedLabel || `Step ${idx + 1}`,
+          confidence: 0.96,
+          reasoning: `Dry-run preview step ${idx + 1} of recipe "${recipe.name}".`,
+          providerUsed: `org-recipe:${recipe.id}`,
+        });
+        return {
+          stepIndex: idx + 1,
+          action: assessed.action,
+          label: assessed.targetLabel,
+          text: assessed.text,
+          x: assessed.x,
+          y: assessed.y,
+          riskLevel: assessed.riskLevel,
+          blockedBySafety: Boolean(assessed.blockedBySafety),
+          safetyReason: assessed.safetyReason,
+        };
+      });
+      res.json({
+        recipeId: recipe.id,
+        name: recipe.name,
+        extractedParameters: params,
+        hasHighRiskOrBlocked: previewSteps.some((s) => s.riskLevel === 'high' || s.blockedBySafety),
+        steps: previewSteps,
+      });
+    }
+  );
+
+  // Computer-Use 6.5: Headless Multi-Step Device Computer-Use Planner & Playbook Dispatcher
+  app.post(
+    '/api/devices/:id/computer-use-run',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const dev = db
+        .prepare('SELECT * FROM devices WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.auth!.orgId) as any;
+      if (!dev) {
+        res.status(404).json({ error: 'Device not found.' });
+        return;
+      }
+      const { goal, maxSteps = 4 } = req.body || {};
+      if (!goal?.trim()) {
+        res.status(400).json({ error: 'goal is required.' });
+        return;
+      }
+      const platform = dev.os_platform || 'win32';
+      const aiCfg = getOrgAiConfig(req.auth!.orgId);
+      const decomp = await decomposeComputerUseGoal(aiCfg, { goal: String(goal), platform });
+      const savedRecipes = listComputerUseRecipes(db, req.auth!.orgId);
+      const plannedSteps: any[] = [];
+      const queuedPlaybooks: Array<{ playbookId: string; commandCount: number }> = [];
+      const history: any[] = [];
+      const cap = Math.max(1, Math.min(6, Number(maxSteps) || 4));
+
+      for (let i = 0; i < cap; i++) {
+        const proposal = await proposeComputerUseStep(aiCfg, {
+          goal: String(goal),
+          platform,
+          stepHistory: history,
+          savedRecipes,
+        });
+        plannedSteps.push({ step: i + 1, ...proposal });
+        if (proposal.action === 'run_playbook' && proposal.playbookId && !proposal.blockedBySafety) {
+          const resolvedPb = getPlaybookCommandsForPlatform(proposal.playbookId, platform);
+          const cmds = resolvedPb?.commands || [];
+          const now = new Date().toISOString();
+          for (const command of cmds) {
+            const cmdId = generateId('CMD');
+            db.prepare(
+              `INSERT INTO device_commands (id, organization_id, device_id, issued_by_user_id, issued_by_name, command, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+            ).run(
+              cmdId,
+              req.auth!.orgId,
+              dev.id,
+              req.auth!.sub,
+              req.auth!.name,
+              command,
+              now
+            );
+            realtime.sendToDevice(req.auth!.orgId, dev.id, 'device:command', {
+              id: cmdId,
+              command,
+              issuedBy: req.auth!.name,
+              createdAt: now,
+            });
+          }
+          queuedPlaybooks.push({ playbookId: proposal.playbookId, commandCount: cmds.length });
+        }
+        history.push({
+          action: proposal.action,
+          playbookId: proposal.playbookId,
+          targetLabel: proposal.targetLabel,
+          x: proposal.x,
+          y: proposal.y,
+          text: proposal.text,
+          key: proposal.key,
+          reasoning: proposal.reasoning,
+          decision: 'approved',
+        });
+        if (proposal.action === 'done' || proposal.action === 'escalate' || proposal.blockedBySafety) {
+          break;
+        }
+      }
+
+      writeAudit(
+        req.auth!.orgId,
+        req.auth!.name,
+        'DEVICE_COMPUTER_USE_RUN',
+        `${dev.hostname}: ${scrubPII(String(goal).slice(0, 100))}`,
+        'Success',
+        `${plannedSteps.length} step(s) planned, ${queuedPlaybooks.length} OS playbook(s) queued`
+      );
+      res.status(201).json({
+        deviceId: dev.id,
+        hostname: dev.hostname,
+        platform,
+        goal: String(goal),
+        subTasks: decomp.subTasks,
+        plannedSteps,
+        queuedPlaybooks,
+      });
+    }
+  );
 
   app.get('/api/org/roi-metrics', requireAuth, requireRoles('technician', 'org_admin'), (req, res) => {
     const minutesPerTicket = req.query.minutes ? Number(req.query.minutes) : undefined;

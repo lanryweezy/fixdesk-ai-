@@ -158,6 +158,24 @@ export const Settings: React.FC<SettingsProps> = ({
   } | null>(null);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
   const [benchmarkReport, setBenchmarkReport] = useState<AiBenchmarkReport | null>(null);
+  const [decisionDraft, setDecisionDraft] = useState('Outlook is stuck in Work Offline mode at the bottom bar');
+  const [decisionResult, setDecisionResult] = useState<{
+    route: string;
+    confidence: number;
+    scores: Record<string, number>;
+    engineUsed: string;
+    recommendedPlaybookId?: string;
+    computerUseGoal?: string;
+    escalateReason?: string;
+    latencyMs: number;
+  } | null>(null);
+  const [decisionBench, setDecisionBench] = useState<{
+    totalCases: number;
+    passedCases: number;
+    accuracyPercent: number;
+    averageLatencyMs: number;
+  } | null>(null);
+  const [isTestingDecision, setIsTestingDecision] = useState(false);
 
   // Billing & License state
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
@@ -901,6 +919,102 @@ export const Settings: React.FC<SettingsProps> = ({
               </button>
             </div>
           </Card>
+
+          {/* 4-Way AI Decision Engine & Intent Classifier */}
+          {apiClient && (
+            <Card className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[11px] font-mono uppercase tracking-wider text-[#71717A]">
+                    4-Way AI Decision Engine &amp; Classifier (Skype / Teams / Slack Router)
+                  </h2>
+                  <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+                    Routes every incoming staff message into KB Fix, Rust Device Playbook, Computer-Use 5.0, or IT Admin Escalation (supports Colab GPU DeBERTa / SetFit at /v1/classify).
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isTestingDecision}
+                    onClick={async () => {
+                      setIsTestingDecision(true);
+                      try {
+                        const rep = await apiClient.runDecisionBenchmark();
+                        setDecisionBench(rep);
+                        addToast(`Decision Classifier Benchmark: ${rep.passedCases}/${rep.totalCases} (${rep.accuracyPercent}%)`, 'success');
+                      } catch (err) {
+                        addToast((err as Error).message, 'error');
+                      } finally {
+                        setIsTestingDecision(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] hover:border-[#111113] dark:hover:border-white disabled:opacity-40"
+                  >
+                    Run 16-Case Classifier Benchmark
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={decisionDraft}
+                  onChange={(e) => setDecisionDraft(e.target.value)}
+                  placeholder="Type a sample staff Skype/Teams message to test routing..."
+                  className="flex-1 px-3 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!decisionDraft.trim() || isTestingDecision}
+                  onClick={async () => {
+                    setIsTestingDecision(true);
+                    try {
+                      const res = await apiClient.classifySupportDecision({
+                        message: decisionDraft.trim(),
+                        channel: 'skype',
+                        hasOnlineDevice: true,
+                      });
+                      setDecisionResult(res);
+                    } catch (err) {
+                      addToast((err as Error).message, 'error');
+                    } finally {
+                      setIsTestingDecision(false);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] hover:opacity-90 disabled:opacity-40"
+                >
+                  Classify Message
+                </button>
+              </div>
+
+              {decisionResult && (
+                <div className="p-3 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-semibold text-[#111113] dark:text-white">
+                      ROUTE: {decisionResult.route.toUpperCase()} ({Math.round(decisionResult.confidence * 100)}%)
+                    </span>
+                    <span className="text-[#71717A]">
+                      {decisionResult.engineUsed} · {decisionResult.latencyMs}ms
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[10px]">
+                    {Object.entries(decisionResult.scores).map(([k, v]) => (
+                      <div key={k} className="px-2 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316]">
+                        <div className="text-[#71717A] truncate">{k}</div>
+                        <div className="font-semibold text-[#111113] dark:text-[#F4F4F5]">{Math.round(v * 100)}%</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {decisionBench && (
+                <div className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
+                  16-Case Classifier Benchmark: {decisionBench.passedCases}/{decisionBench.totalCases} ({decisionBench.accuracyPercent}% accuracy, avg {decisionBench.averageLatencyMs}ms)
+                </div>
+              )}
+            </Card>
+          )}
 
           {/* Live 12-Scenario AI Capability Benchmark */}
           {apiClient && (

@@ -1,0 +1,10 @@
+[package]
+name = "fixdesk-desktop"
+version = "0.3.0"
+edition = "2021"
+description = "FixDesk AI Lightweight Native Rust Desktop App Launcher"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

@@ -7,6 +7,7 @@ import {
   indexUiTreeForSoM,
   parameterizeStepText,
   planBuiltinDeepOsBatch,
+  planBuiltinGuiWorkflow,
   proposeComputerUseStep,
   resolveSoMElementId,
   snapToNearestUiElement,
@@ -323,7 +324,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '5.0';
+  version: '6.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -332,7 +333,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 16-Scenario Computer-Use 5.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 20-Scenario Computer-Use 6.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -585,11 +586,51 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Redacted email, private IP, and SSN before LLM serialization';
   });
 
+  await runCase('CU-17', 'Fast Clipboard paste_text Auto-Selection for URLs & Long Strings', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Type "https://sso.acme-corp.internal/auth/callback?tenant=prod" into Server URL and press enter',
+      platform: 'win32',
+      uiTree: [{ name: 'Server URL', controlType: 'Edit', x: 0.25, y: 0.4, width: 0.5, height: 0.04, isEnabled: true }],
+    });
+    assert(p.action === 'paste_text' && p.pressEnter === true, `Expected paste_text, got ${p.action}`);
+    return 'Selected instant clipboard paste_text for 56-char URL input';
+  });
+
+  await runCase('CU-18', 'Keyboard-First Dialog Dismissal (Escape) & Focused Toggle (Space)', async () => {
+    const esc = await proposeComputerUseStep(null, {
+      goal: 'Dismiss this popup dialog immediately',
+      platform: 'win32',
+    });
+    const spc = await proposeComputerUseStep(null, {
+      goal: 'Toggle Dark Mode',
+      platform: 'win32',
+      uiTree: [{ name: 'Dark Mode', controlType: 'ToggleSwitch', x: 0.4, y: 0.5, width: 0.1, height: 0.04, isEnabled: true, focused: true }],
+    });
+    assert(esc.action === 'key' && esc.key === 'Escape' && spc.action === 'key' && spc.key === 'Space', 'Keyboard-first shortcut mismatch');
+    return 'Dispatched DPI-immune Escape for dialog dismissal and Space for focused toggle';
+  });
+
+  await runCase('CU-19', 'Multi-Step Built-In Outlook Work Offline GUI Workflow (Zero LLM Keys)', () => {
+    const s1 = planBuiltinGuiWorkflow('Fix Outlook stuck in Work Offline mode', 'win32', []);
+    const s2 = planBuiltinGuiWorkflow('Fix Outlook stuck in Work Offline mode', 'win32', [{ action: 'focus_window' }]);
+    const s3 = planBuiltinGuiWorkflow('Fix Outlook stuck in Work Offline mode', 'win32', [{ action: 'focus_window' }, { action: 'batch' }]);
+    assert(s1?.action === 'focus_window' && s2?.action === 'batch' && s3?.action === 'key' && s3.key === 'F9', 'Outlook workflow steps mismatch');
+    return 'Completed 3-step Outlook workflow: focus_window -> Alt+S+W batch -> F9 sync';
+  });
+
+  await runCase('CU-20', 'Multi-Step Built-In WireGuard VPN Reconnect Workflow', () => {
+    const s1 = planBuiltinGuiWorkflow('Reconnect WireGuard VPN client', 'win32', []);
+    const s2 = planBuiltinGuiWorkflow('Reconnect WireGuard VPN client', 'win32', [{ action: 'focus_window' }]);
+    const s3 = planBuiltinGuiWorkflow('Reconnect WireGuard VPN client', 'win32', [{ action: 'focus_window' }, { action: 'wait' }]);
+    assert(s1?.action === 'focus_window' && s2?.action === 'wait' && s3?.action === 'run_playbook' && s3.playbookId === 'pb-dns-repair', 'VPN workflow mismatch');
+    return 'Completed 3-step VPN workflow: focus_window -> settle wait -> pb-dns-repair';
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '5.0',
+    version: '6.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),

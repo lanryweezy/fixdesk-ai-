@@ -160,13 +160,14 @@ async function main() {
     const uiaJson = JSON.parse(uiaRaw || '{"ok":false,"elements":[]}');
     check(uiaJson.ok === true && Array.isArray(uiaJson.elements), `Rust fixdesk-input --ui-tree live OS Accessibility probe (${uiaJson.elements.length} live desktop elements)`);
 
-    const all15Actions = [
+    const all16Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
       { type: 'right_click', x: 0.6, y: 0.6 },
       { type: 'drag', fromX: 0.2, fromY: 0.2, x: 0.7, y: 0.7, steps: 10 },
       { type: 'type', text: 'hello world', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
+      { type: 'paste_text', text: 'https://sso.acme.com/auth', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
       { type: 'hotkey', keys: ['ctrl', 'shift', 'Escape'] },
       { type: 'key', key: 'Enter' },
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
@@ -178,11 +179,11 @@ async function main() {
       { type: 'ui_set_value', targetName: 'Server Name', text: 'vpn.acme.com' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all15Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all16Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 15 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 15 input primitives (incl. focus_window, ui_invoke, ui_toggle, ui_set_value, batch, replaceExisting)');
+    check(daemonLines.length === 16 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 16 input primitives (incl. paste_text, focus_window, ui_invoke, ui_toggle, ui_set_value, batch, replaceExisting)');
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -250,8 +251,8 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 16 && cuBench.passedScenarios === 16 && cuBench.scorePercent === 100,
-      `Computer-Use 5.0 16-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 20 && cuBench.passedScenarios === 20 && cuBench.scorePercent === 100,
+      `Computer-Use 6.0 20-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuOcrStep = await fetch(`${base}/api/ai/computer-use-step`, {
@@ -298,6 +299,26 @@ async function main() {
     }).then((r) => r.json());
     check(replayed.providerUsed === `org-recipe:${savedRec.id}` && replayed.x === 0.45, `Computer-Use Org Recipe Auto-Replay (${replayed.providerUsed})`);
 
+    const paramRec = await fetch(`${base}/api/computer-use/recipes`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        name: 'Set Corporate Proxy Host',
+        goalPattern: 'set corporate proxy host',
+        platform: 'win32',
+        steps: [{ type: 'type', label: 'Proxy Host', x: 0.4, y: 0.4, text: '{{host}}' }],
+      }),
+    }).then((r) => r.json());
+    const previewRes = await fetch(`${base}/api/computer-use/recipes/${paramRec.id}/preview`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ goal: 'Set corporate proxy host to "proxy-lagos.acme.com"' }),
+    }).then((r) => r.json());
+    check(
+      previewRes.steps?.[0]?.text === 'proxy-lagos.acme.com' && previewRes.hasHighRiskOrBlocked === false,
+      `Computer-Use 6.5 Parameterized Recipe Dry-Run Preview ({{host}} -> ${previewRes.steps?.[0]?.text})`
+    );
+
     const refined = await fetch(`${base}/api/ai/computer-use-refine`, {
       method: 'POST',
       headers: adminH,
@@ -323,6 +344,16 @@ async function main() {
     const dsText = await dsResp.text();
     check(dsResp.status === 200 && dsText.includes('"messages"'), 'Computer-Use 5.0 Colab QLoRA JSONL Dataset Exporter');
 
+    const decBench = await fetch(`${base}/api/ai/decision-benchmark`, { method: 'POST', headers: adminH }).then((r) => r.json());
+    check(
+      decBench.totalCases === 16 && decBench.passedCases === 16 && decBench.accuracyPercent === 100,
+      `4-Way AI Decision Classifier Benchmark: ${decBench.passedCases}/${decBench.totalCases} (${decBench.accuracyPercent}%, avg ${decBench.averageLatencyMs}ms)`
+    );
+
+    const decDs = await fetch(`${base}/api/ai/decision-export-dataset`, { headers: adminH });
+    const decText = await decDs.text();
+    check(decDs.status === 200 && decText.includes('fix_via_computer_use'), '4-Way AI Decision Classifier Colab Training Dataset Export');
+
     // 8. Live Rust fixdesk-agent.exe Enrollment + Heartbeat + Patch Engine + Unattended Policy
     const agentExe = path.join(root, 'sidecars/fixdesk-agent/target/release', process.platform === 'win32' ? 'fixdesk-agent.exe' : 'fixdesk-agent');
     const agentCfg = path.join(tmpDir, 'agent.json');
@@ -333,6 +364,16 @@ async function main() {
       spawnSync(agentExe, ['run', '--once', '--config', agentCfg], { encoding: 'utf8' }).stdout.trim()
     );
     check(enrollOut.ok && runOut.ok, `Live Rust fixdesk-agent.exe Enrolled & Heartbeat (${enrollOut.deviceId})`);
+
+    const headlessCu = await fetch(`${base}/api/devices/${enrollOut.deviceId}/computer-use-run`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ goal: 'Reconnect WireGuard VPN client', maxSteps: 3 }),
+    }).then((r) => r.json());
+    check(
+      headlessCu.plannedSteps?.length === 3 && headlessCu.queuedPlaybooks?.length >= 1,
+      `Computer-Use 6.5 Headless Device Run (${headlessCu.plannedSteps?.length} steps, ${headlessCu.queuedPlaybooks?.length} OS playbook queued: ${headlessCu.queuedPlaybooks?.map((p) => p.playbookId).join(',')})`
+    );
 
     const agentJson = JSON.parse(fs.readFileSync(agentCfg, 'utf8'));
     await fetch(`${base}/api/devices/patches/report`, {

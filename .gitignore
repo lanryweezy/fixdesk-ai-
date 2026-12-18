@@ -16,6 +16,7 @@ dist-ssr
 data
 release
 sidecars/*/target
+src-tauri/target
 *.local
 
 # Environment variables

@@ -28,6 +28,12 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "dmg", "deb"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
     "shortDescription": "FixDesk AI Autonomous IT Support & Native Rust Remote Desktop",
     "longDescription": "Lightweight native Rust desktop app for FixDesk AI with OS UI Automation, native OCR, WebRTC remote control, and endpoint remediation."
   }

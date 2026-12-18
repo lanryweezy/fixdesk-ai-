@@ -15,6 +15,10 @@ import {
   formatRunbookResolution,
   matchBuiltinRunbook,
 } from './builtinEngine';
+import {
+  classifySupportDecision,
+  type DecisionClassificationResult,
+} from './decisionEngine';
 
 export interface AutonomousResolutionOutcome {
   resolved: boolean;
@@ -26,6 +30,7 @@ export interface AutonomousResolutionOutcome {
   matchedKbIds: string[];
   matchedRunbookId?: string;
   recommendedPlaybookId?: string;
+  decision?: DecisionClassificationResult;
   engineUsed: string;
 }
 
@@ -57,6 +62,16 @@ export async function attemptAutonomousResolution(
   const strongMatches = kbMatches.filter((m) => (m.relevanceScore || 0) >= 0.22);
   const matchedKbIds = strongMatches.map((m) => m.id);
 
+  // 0. 4-Way AI Decision Engine & Intent Classifier (routes KB vs Device Playbook vs Computer-Use vs IT Admin)
+  const decision = await classifySupportDecision(db, orgId, {
+    title: input.title,
+    message: input.description,
+    hasOnlineDevice: Boolean(input.deviceId),
+    devicePlatform: input.devicePlatform,
+    classifierUrl: config.provider === 'colab_gpu' ? config.baseUrl : null,
+    classifierToken: config.provider === 'colab_gpu' ? config.apiKey : null,
+  });
+
   // 1. Hard safety boundary: physical hardware, security incidents, privilege approval, or explicit escalation
   const boundary = checkHardEscalationBoundary(query);
   if (boundary.mustEscalate) {
@@ -68,6 +83,7 @@ export async function attemptAutonomousResolution(
       responseMessage: `${boundary.reason} I have escalated your ticket to a human IT engineer with full context.`,
       escalationReason: boundary.reason,
       matchedKbIds,
+      decision,
       engineUsed: `${config.provider}:safety-guard`,
     };
   }
@@ -75,7 +91,8 @@ export async function attemptAutonomousResolution(
   // 2. Match built-in deterministic IT runbook & OS diagnostic playbook
   const builtinMatch = matchBuiltinRunbook(query);
   const lower = query.toLowerCase();
-  let recommendedPlaybookId: string | undefined = builtinMatch?.runbook.playbookId;
+  let recommendedPlaybookId: string | undefined =
+    builtinMatch?.runbook.playbookId || decision.recommendedPlaybookId;
   if (!recommendedPlaybookId) {
     if (lower.includes('vpn') || lower.includes('dns') || lower.includes('wifi') || lower.includes('network')) {
       recommendedPlaybookId = 'pb-net-diag';

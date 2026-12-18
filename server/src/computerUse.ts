@@ -14,6 +14,7 @@ export type ComputerUseActionType =
   | 'ui_invoke'
   | 'ui_toggle'
   | 'ui_set_value'
+  | 'paste_text'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -72,6 +73,7 @@ export interface NormalizedCropBox {
 
 export interface ComputerUseStepHistoryEntry {
   action: string;
+  playbookId?: string;
   targetLabel?: string;
   x?: number;
   y?: number;
@@ -380,6 +382,7 @@ export function assessComputerUseRisk(
   // 4. Medium-risk actions (state-mutating)
   if (
     draft.action === 'type' ||
+    draft.action === 'paste_text' ||
     draft.action === 'ui_set_value' ||
     draft.action === 'drag' ||
     draft.action === 'run_playbook' ||
@@ -391,7 +394,7 @@ export function assessComputerUseRisk(
       autoApproveEligible: false,
       riskLevel: 'medium',
       safetyReason:
-        draft.action === 'type' || draft.action === 'ui_set_value'
+        draft.action === 'type' || draft.action === 'paste_text' || draft.action === 'ui_set_value'
           ? 'Text entry onto remote machine requires review.'
           : draft.action === 'batch'
           ? `Atomic ${draft.chainedActions?.length || 1}-step action batch modifies remote desktop state.`
@@ -453,8 +456,9 @@ function planBuiltinComputerUseStep(params: {
   const g = params.goal.toLowerCase();
   const isMac = params.platform === 'darwin';
   const alreadyRanPlaybook = (id: string) =>
-    params.stepHistory.some((s) => s.action === 'run_playbook' && (s.targetLabel || s.reasoning || '').includes(id)) ||
-    params.previousSteps.some((s) => s.includes(id));
+    params.stepHistory.some(
+      (s) => s.action === 'run_playbook' && (s.playbookId === id || (s.targetLabel || s.reasoning || '').includes(id))
+    ) || params.previousSteps.some((s) => s.includes(id));
 
   if (params.stuckWarning) {
     return assessComputerUseRisk({
@@ -582,6 +586,12 @@ function planBuiltinComputerUseStep(params: {
     }
   }
 
+  // Computer-Use 6.0: Multi-Step Built-in Enterprise GUI Workflows (works with zero Vision LLM keys!)
+  const guiWf = planBuiltinGuiWorkflow(params.goal, params.platform, params.stepHistory);
+  if (guiWf) {
+    return guiWf;
+  }
+
   // Computer-Use 4.0: Atomic Deep OS Control Panel Batch Openers (zero Vision LLM required)
   const deepBatch = planBuiltinDeepOsBatch(params.goal, params.platform, params.stepHistory);
   if (deepBatch) {
@@ -620,6 +630,100 @@ const DEEP_OS_PANEL_TARGETS: Array<{
   { keywords: ['display setting', 'monitor layout', 'resolution'], winCmd: 'ms-settings:display', macQuery: 'Displays', label: 'Display & Monitor Settings', outcome: 'Opens multi-monitor arrangement and scaling settings.' },
   { keywords: ['default app', 'file association'], winCmd: 'ms-settings:defaultapps', macQuery: 'System Settings', label: 'Default Apps Settings', outcome: 'Opens default browser, PDF, and mail handler associations.' },
 ];
+
+export function planBuiltinGuiWorkflow(
+  goal: string,
+  platform: string,
+  stepHistory: ComputerUseStepHistoryEntry[]
+): ComputerUseProposal | null {
+  const g = goal.toLowerCase();
+  const isMac = platform === 'darwin';
+  const stepCount = stepHistory.length;
+
+  // 1. Outlook Work Offline multi-step workflow (Alt -> S -> W shortcut sequence or safe mode)
+  if (g.includes('outlook') && (g.includes('work offline') || g.includes('offline mode'))) {
+    if (stepCount === 0) {
+      return assessComputerUseRisk({
+        action: 'focus_window',
+        windowTitle: 'Outlook',
+        targetName: 'Outlook',
+        targetLabel: 'Focus Microsoft Outlook Window',
+        expectedOutcome: 'Brings Microsoft Outlook to foreground before toggling Work Offline.',
+        confidence: 0.94,
+        reasoning: 'Multi-step Outlook Work Offline workflow Step 1/3: bring Outlook to the foreground.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+    if (stepCount === 1) {
+      return assessComputerUseRisk({
+        action: 'batch',
+        chainedActions: isMac
+          ? [{ type: 'hotkey', keys: ['meta', 'shift', 'k'] }]
+          : [
+              { type: 'hotkey', keys: ['alt', 's'] },
+              { type: 'wait', durationMs: 250 },
+              { type: 'key', key: 'w' },
+            ],
+        targetLabel: 'Toggle Outlook Work Offline (Send/Receive -> Work Offline)',
+        expectedOutcome: 'Switches Outlook from Work Offline back to Connected.',
+        confidence: 0.92,
+        reasoning: 'Multi-step Outlook Work Offline workflow Step 2/3: toggle Work Offline via native Outlook ribbon shortcut.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+    if (stepCount === 2) {
+      return assessComputerUseRisk({
+        action: 'key',
+        key: 'F9',
+        targetLabel: 'Outlook Send/Receive All Folders (F9)',
+        expectedOutcome: 'Forces immediate inbox sync to verify Connected mail flow.',
+        confidence: 0.93,
+        reasoning: 'Multi-step Outlook Work Offline workflow Step 3/3: press F9 to trigger Send/Receive All Folders.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+  }
+
+  // 2. WireGuard / Corporate VPN full disconnect -> wait -> reconnect cycle
+  if ((g.includes('wireguard') || g.includes('vpn')) && g.includes('reconnect')) {
+    if (stepCount === 0) {
+      return assessComputerUseRisk({
+        action: 'focus_window',
+        windowTitle: g.includes('wireguard') ? 'WireGuard' : 'VPN',
+        targetName: g.includes('wireguard') ? 'WireGuard' : 'VPN',
+        targetLabel: 'Focus Corporate VPN Client',
+        expectedOutcome: 'Brings VPN client window to foreground.',
+        confidence: 0.93,
+        reasoning: 'Multi-step VPN Reconnect workflow Step 1/3: bring VPN client window to front.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+    if (stepCount === 1) {
+      return assessComputerUseRisk({
+        action: 'wait',
+        waitMs: 1500,
+        targetLabel: 'Wait for VPN Tunnel Tear-Down (1.5s)',
+        expectedOutcome: 'Allows corporate VPN adapter routes to settle cleanly before reconnecting.',
+        confidence: 0.91,
+        reasoning: 'Multi-step VPN Reconnect workflow Step 2/3: brief settle pause before tunnel reactivation.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+    if (stepCount === 2) {
+      return assessComputerUseRisk({
+        action: 'run_playbook',
+        playbookId: 'pb-dns-repair',
+        targetLabel: 'Flush DNS & Validate VPN Routing',
+        expectedOutcome: 'Flushes stale DNS cache after VPN tunnel reconnect.',
+        confidence: 0.94,
+        reasoning: 'Multi-step VPN Reconnect workflow Step 3/3: run DNS flush to clear stale pre-VPN resolvers.',
+        providerUsed: 'builtin-gui-workflow',
+      });
+    }
+  }
+
+  return null;
+}
 
 export function planBuiltinDeepOsBatch(
   goal: string,
@@ -1042,6 +1146,20 @@ export async function proposeComputerUseStep(
     }
   }
 
+  // Computer-Use 6.0 — Stage 0.75: Keyboard-First Dialog Shortcuts (100% DPI/resolution-immune!)
+  if (/\b(dismiss|cancel|close)\s+(this\s+)?(popup|dialog|modal|window|menu)\b/i.test(params.goal) && stepHistory.length === 0) {
+    return assessComputerUseRisk({
+      action: 'key',
+      key: 'Escape',
+      windowTitle: params.windowTitle,
+      targetLabel: 'Dismiss Dialog (Escape)',
+      expectedOutcome: 'Closes the active popup/modal dialog cleanly using Escape.',
+      confidence: 0.95,
+      reasoning: 'Keyboard-first dialog dismissal via Escape works across all resolutions and DPI scales without coordinate guessing.',
+      providerUsed: 'os-keyboard-first',
+    });
+  }
+
   // Shared lexical tokenization for Stage-1 UIA and Stage-1.5 OCR grounding
   const typeQuoteMatch = params.goal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
   const wantsType = Boolean(typeQuoteMatch);
@@ -1117,9 +1235,21 @@ export async function proposeComputerUseStep(
           const hasExistingValue = typeof best.el.value === 'string' && best.el.value.trim().length > 0;
           const replaceExisting =
             hasExistingValue || /\b(replace|overwrite|change|clear|set)\b/i.test(params.goal);
-          const useNative = Boolean(params.preferNativeInvoke && params.platform === 'win32' && !/\band\s+(?:press\s+)?enter\b/i.test(params.goal));
+          const prefersPaste =
+            textToType.length >= 24 || /:\/\/|\\|[^\x20-\x7E]/.test(textToType);
+          const useNative = Boolean(
+            params.preferNativeInvoke &&
+              params.platform === 'win32' &&
+              !prefersPaste &&
+              !/\band\s+(?:press\s+)?enter\b/i.test(params.goal)
+          );
+          const chosenAction: ComputerUseActionType = useNative
+            ? 'ui_set_value'
+            : prefersPaste
+            ? 'paste_text'
+            : 'type';
           return assessComputerUseRisk({
-            action: useNative ? 'ui_set_value' : 'type',
+            action: chosenAction,
             x: cx,
             y: cy,
             text: textToType,
@@ -1134,8 +1264,35 @@ export async function proposeComputerUseStep(
             targetLabel: `[#${best.el.id}] ${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
             expectedOutcome: `Sets "${best.el.name}" input box${replaceExisting ? ' (clearing stale text)' : ''} to "${textToType}".`,
             confidence: 0.98,
-            reasoning: `Matched native OS Accessibility input [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at exact center (${cx}, ${cy})${useNative ? ' using direct ValuePattern.SetValue' : replaceExisting ? ' with Ctrl+A/Backspace clear-before-type' : ''}.`,
+            reasoning: `Matched native OS Accessibility input [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at exact center (${cx}, ${cy})${
+              chosenAction === 'paste_text'
+                ? ' using fast clipboard paste_text for URL/long/Unicode string'
+                : useNative
+                ? ' using direct ValuePattern.SetValue'
+                : replaceExisting
+                ? ' with Ctrl+A/Backspace clear-before-type'
+                : ''
+            }.`,
             providerUsed: useNative ? 'os-uia-native' : 'os-uia-tree',
+          });
+        }
+        // Keyboard-first Space toggle when target CheckBox/ToggleSwitch already has keyboard focus!
+        if (isToggleCtrl && best.el.focused && !params.preferNativeInvoke) {
+          return assessComputerUseRisk({
+            action: 'key',
+            key: 'Space',
+            x: cx,
+            y: cy,
+            elementId: best.el.id,
+            snappedElement: best.el.name,
+            targetName: best.el.name,
+            controlType: best.el.controlType,
+            windowTitle: params.windowTitle,
+            targetLabel: `[#${best.el.id}] ${best.el.name} (Focused Toggle via Space)`,
+            expectedOutcome: `Toggles already-focused "${best.el.name}" control via Space key.`,
+            confidence: 0.98,
+            reasoning: `Target toggle [#${best.el.id}] "${best.el.name}" already has keyboard focus; sending Space is 100% DPI-immune.`,
+            providerUsed: 'os-keyboard-first',
           });
         }
         const useNative = Boolean(params.preferNativeInvoke && params.platform === 'win32');

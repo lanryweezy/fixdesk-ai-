@@ -424,6 +424,35 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             }
             Ok(())
         }
+        "paste_text" => {
+            let text = action
+                .text
+                .as_deref()
+                .ok_or_else(|| "Missing 'text' field for paste_text".to_string())?;
+            if action.x.is_some() && action.y.is_some() {
+                move_if_present(enigo, action.x, action.y, bounds)?;
+                enigo
+                    .button(Button::Left, Direction::Click)
+                    .map_err(|e| format!("Failed to click before paste_text: {e}"))?;
+                thread::sleep(Duration::from_millis(60));
+            }
+            if action.replace_existing.unwrap_or(false) {
+                let select_all_mod = if cfg!(target_os = "macos") { "meta" } else { "ctrl" };
+                execute_hotkey_chord(enigo, &[select_all_mod.to_string(), "a".to_string()])?;
+                thread::sleep(Duration::from_millis(30));
+            }
+            set_os_clipboard(text)?;
+            thread::sleep(Duration::from_millis(35));
+            let paste_mod = if cfg!(target_os = "macos") { "meta" } else { "ctrl" };
+            execute_hotkey_chord(enigo, &[paste_mod.to_string(), "v".to_string()])?;
+            if action.press_enter.unwrap_or(false) {
+                thread::sleep(Duration::from_millis(45));
+                enigo
+                    .key(Key::Return, Direction::Click)
+                    .map_err(|e| format!("Failed to press Enter after paste_text: {e}"))?;
+            }
+            Ok(())
+        }
         "focus_window" => {
             let query = action
                 .window_title
@@ -513,9 +542,9 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 }
             }
         }
-        "type" => {
+        "type" | "paste_text" => {
             if action.text.is_none() {
-                return Err("Missing 'text' field for type action".to_string());
+                return Err(format!("Missing 'text' field for {} action", action.action_type));
             }
         }
         "batch" => {
@@ -590,8 +619,11 @@ fn dump_os_ui_tree(display_w: i32, display_h: i32) -> (String, Vec<serde_json::V
             r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
-$sw = {sw}; $sh = {sh};
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex); }}' -ErrorAction SilentlyContinue
+try {{ [Win32FG]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null }} catch {{}}
+$physW = [Win32FG]::GetSystemMetrics(0); $physH = [Win32FG]::GetSystemMetrics(1)
+$sw = if ($physW -gt 0) {{ $physW }} else {{ {sw} }}
+$sh = if ($physH -gt 0) {{ $physH }} else {{ {sh} }}
 $hwnd = [Win32FG]::GetForegroundWindow()
 $win = $null
 if ($hwnd -ne [IntPtr]::Zero) {{
@@ -936,6 +968,37 @@ Write-Error 'Control supports neither Invoke, Toggle, nor SelectionItem pattern'
     Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
+fn set_os_clipboard(text: &str) -> Result<(), String> {
+    if cfg!(target_os = "windows") {
+        let safe = escape_ps_single_quoted(text);
+        let ps = format!("Set-Clipboard -Value '{safe}'");
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .map_err(|e| format!("Failed to invoke Set-Clipboard: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let mut child = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn pbcopy: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("pbcopy wait failed: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err("pbcopy exited with error".to_string());
+    }
+    Err("Clipboard paste helper currently supports Windows and macOS".to_string())
+}
+
 fn dump_os_screen_ocr(display_w: i32, display_h: i32) -> Vec<serde_json::Value> {
     let sw = display_w.max(1);
     let sh = display_h.max(1);
@@ -943,7 +1006,11 @@ fn dump_os_screen_ocr(display_w: i32, display_h: i32) -> Vec<serde_json::Value> 
         let ps = format!(
             r#"
 Add-Type -AssemblyName System.Drawing
-$sw = {sw}; $sh = {sh}
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32DpiOcr {{ [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex); }}' -ErrorAction SilentlyContinue
+try {{ [Win32DpiOcr]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null }} catch {{}}
+$physW = [Win32DpiOcr]::GetSystemMetrics(0); $physH = [Win32DpiOcr]::GetSystemMetrics(1)
+$sw = if ($physW -gt 0) {{ $physW }} else {{ {sw} }}
+$sh = if ($physH -gt 0) {{ $physH }} else {{ {sh} }}
 $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "fixdesk_ocr_" + [Guid]::NewGuid().ToString("N") + ".png")
 try {{
   $bmp = New-Object System.Drawing.Bitmap($sw, $sh)
@@ -1253,6 +1320,11 @@ mod tests {
             serde_json::from_str(r#"{"type":"ui_set_value","targetName":"Server Name","text":"vpn.acme.com"}"#)
                 .expect("valid ui_set_value");
         assert!(validate_dry_run(&ui_set).is_ok());
+
+        let paste: InputAction =
+            serde_json::from_str(r#"{"type":"paste_text","text":"https://intranet.acme.com/sso?org=1","replaceExisting":true,"pressEnter":true}"#)
+                .expect("valid paste_text");
+        assert!(validate_dry_run(&paste).is_ok());
 
         assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }

@@ -37,6 +37,7 @@ interface PendingComputerUseProposal {
     | 'ui_invoke'
     | 'ui_toggle'
     | 'ui_set_value'
+    | 'paste_text'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -1318,6 +1319,16 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           steps: 14,
         });
         summary = `DRAG (${p.fromX.toFixed(2)},${p.fromY.toFixed(2)}) -> (${p.x.toFixed(2)},${p.y.toFixed(2)})`;
+      } else if (p.action === 'paste_text' && p.text) {
+        sendCommand('robot-input-action', {
+          type: 'paste_text',
+          text: p.text,
+          x: p.x,
+          y: p.y,
+          replaceExisting: Boolean(p.replaceExisting),
+          pressEnter: Boolean(p.pressEnter),
+        });
+        summary = `PASTE_TEXT ${p.replaceExisting ? '[CLEAR] ' : ''}"${p.text.slice(0, 32)}"${p.pressEnter ? ' + Enter' : ''}`;
       } else if (p.action === 'type' && p.text) {
         sendCommand('robot-input-action', {
           type: 'type',
@@ -2012,10 +2023,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 5.0 Co-Pilot
+                    Computer-Use 6.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Native UIA invoke, zero-dependency OCR, window switcher, atomic batches, and 16-scenario verifier.
+                    DPI-calibrated UIA invoke, native OCR, fast paste_text, multi-step GUI workflows, and 20-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2116,7 +2127,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 5.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 6.0'}
                   </button>
                 </div>
 

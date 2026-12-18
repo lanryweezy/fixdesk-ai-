@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npx vitest run src/test/productionReadiness.test.ts src/test/computerUse.test.ts src/test/enterpriseUpgrades.test.ts src/test/licensing.test.ts src/test/aiEngine.test.ts src/test/commandSecurity.test.ts --maxWorkers=1 --testTimeout=20000
+      - run: npx vitest run src/test/decisionEngine.test.ts src/test/productionReadiness.test.ts src/test/computerUse.test.ts src/test/items11to30.test.ts src/test/remoteAndAgent.test.ts src/test/enterpriseUpgrades.test.ts src/test/licensing.test.ts src/test/aiEngine.test.ts src/test/commandSecurity.test.ts --maxWorkers=1 --testTimeout=20000
 
   build-installers:
     needs: test-and-server
@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev libssl-dev pkg-config ruby ruby-dev build-essential rpm
+          sudo apt-get install -y libxdo-dev libxtst-dev libx11-dev libxkbcommon-dev libssl-dev pkg-config ruby ruby-dev build-essential rpm libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
           sudo gem install fpm
 
       - name: Install Windows NSIS & WiX v4
@@ -79,6 +79,9 @@ jobs:
         if: runner.os == 'Linux'
         run: bash deploy/build-linux-packages.sh 0.2.0 amd64
 
+      - name: Build native Rust Tauri v2 desktop app
+        run: npx @tauri-apps/cli build
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -89,6 +92,10 @@ jobs:
             dist-installer/*.pkg
             dist-installer/*.deb
             dist-installer/*.rpm
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/deb/*.deb
 
   publish-github-release:
     if: startsWith(github.ref, 'refs/tags/v')

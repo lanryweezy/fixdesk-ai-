@@ -692,6 +692,7 @@ export class FixDeskApiClient {
         | 'ui_invoke'
         | 'ui_toggle'
         | 'ui_set_value'
+        | 'paste_text'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -760,7 +761,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '5.0';
+      version: '6.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;
@@ -773,6 +774,76 @@ export class FixDeskApiClient {
         latencyMs: number;
       }>;
     }>('/api/ai/computer-use-benchmark', { method: 'POST' });
+  }
+  classifySupportDecision(payload: {
+    title?: string;
+    message: string;
+    channel?: 'skype' | 'teams' | 'slack' | 'clickup' | 'email' | 'portal';
+    hasOnlineDevice?: boolean;
+    previousAttempts?: number;
+  }) {
+    return this.request<{
+      route: 'fix_via_kb' | 'fix_via_device_playbook' | 'fix_via_computer_use' | 'escalate_to_it_admin';
+      confidence: number;
+      scores: Record<string, number>;
+      recommendedPlaybookId?: string;
+      computerUseGoal?: string;
+      escalateReason?: string;
+      hardSafetyTriggered: boolean;
+      engineUsed: string;
+      reasons: string[];
+      latencyMs: number;
+    }>('/api/ai/classify-decision', { method: 'POST', body: JSON.stringify(payload) });
+  }
+  runDecisionBenchmark() {
+    return this.request<{
+      totalCases: number;
+      passedCases: number;
+      accuracyPercent: number;
+      averageLatencyMs: number;
+      results: Array<{
+        id: string;
+        message: string;
+        expected: string;
+        actual: string;
+        confidence: number;
+        passed: boolean;
+      }>;
+    }>('/api/ai/decision-benchmark', { method: 'POST' });
+  }
+  previewComputerUseRecipe(recipeId: string, goal?: string) {
+    return this.request<{
+      recipeId: string;
+      name: string;
+      extractedParameters: Record<string, string>;
+      hasHighRiskOrBlocked: boolean;
+      steps: Array<{
+        stepIndex: number;
+        action: string;
+        label?: string;
+        text?: string;
+        riskLevel: string;
+        blockedBySafety: boolean;
+        safetyReason: string;
+      }>;
+    }>(`/api/computer-use/recipes/${encodeURIComponent(recipeId)}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ goal }),
+    });
+  }
+  runDeviceComputerUse(deviceId: string, goal: string, maxSteps = 4) {
+    return this.request<{
+      deviceId: string;
+      hostname: string;
+      platform: string;
+      goal: string;
+      subTasks: any[];
+      plannedSteps: any[];
+      queuedPlaybooks: Array<{ playbookId: string; commandCount: number }>;
+    }>(`/api/devices/${encodeURIComponent(deviceId)}/computer-use-run`, {
+      method: 'POST',
+      body: JSON.stringify({ goal, maxSteps }),
+    });
   }
   verifyComputerUseOutcome(payload: {
     goal: string;
