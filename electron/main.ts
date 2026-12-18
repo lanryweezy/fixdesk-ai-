@@ -1605,14 +1605,14 @@ ipcMain.handle('show-click-preview', (_event, payload: { x: number; y: number; l
   return { ok: true };
 });
 
-// Item #11 + CU 4.0: Live OS Accessibility / UIA Tree probe via Rust fixdesk-input --ui-tree
+// Item #11 + CU 5.0: Live OS Accessibility / UIA Tree + open windows probe via Rust fixdesk-input --ui-tree
 ipcMain.handle('get-ui-tree', async () => {
   const binPath = resolveSidecarBinaryPath(__dirname);
-  if (!binPath) return { ok: false, windowTitle: '', elements: [] };
+  if (!binPath) return { ok: false, windowTitle: '', openWindows: [], elements: [] };
   return new Promise((resolve) => {
     execFile(binPath, ['--ui-tree'], { timeout: 6000, windowsHide: true }, (err, stdout) => {
       if (err || !stdout) {
-        resolve({ ok: false, windowTitle: '', elements: [] });
+        resolve({ ok: false, windowTitle: '', openWindows: [], elements: [] });
         return;
       }
       try {
@@ -1620,10 +1620,34 @@ ipcMain.handle('get-ui-tree', async () => {
         resolve({
           ok: Boolean(parsed.ok),
           windowTitle: typeof parsed.windowTitle === 'string' ? parsed.windowTitle : '',
+          openWindows: Array.isArray(parsed.openWindows) ? parsed.openWindows : [],
           elements: Array.isArray(parsed.elements) ? parsed.elements : [],
         });
       } catch {
-        resolve({ ok: false, windowTitle: '', elements: [] });
+        resolve({ ok: false, windowTitle: '', openWindows: [], elements: [] });
+      }
+    });
+  });
+});
+
+// CU 5.0: Zero-dependency native OS OCR probe via Rust fixdesk-input --ocr
+ipcMain.handle('get-screen-ocr', async () => {
+  const binPath = resolveSidecarBinaryPath(__dirname);
+  if (!binPath) return { ok: false, blocks: [] };
+  return new Promise((resolve) => {
+    execFile(binPath, ['--ocr'], { timeout: 8000, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve({ ok: false, blocks: [] });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        resolve({
+          ok: Boolean(parsed.ok),
+          blocks: Array.isArray(parsed.blocks) ? parsed.blocks : [],
+        });
+      } catch {
+        resolve({ ok: false, blocks: [] });
       }
     });
   });

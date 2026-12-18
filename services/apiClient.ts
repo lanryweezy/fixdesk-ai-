@@ -23,6 +23,7 @@ export type AiProviderType =
   | 'anthropic'
   | 'gemini'
   | 'ollama'
+  | 'colab_gpu'
   | 'openai_compatible';
 
 export interface AuthOrganization {
@@ -253,6 +254,10 @@ export class FixDeskApiClient {
     };
     saveSession(session);
     return session;
+  }
+
+  getBaseUrl(): string {
+    return this.serverUrl.replace(/\/$/, '');
   }
 
   connectRealtime() {
@@ -670,6 +675,10 @@ export class FixDeskApiClient {
       focused?: boolean;
       value?: string | null;
     }>;
+    ocrBlocks?: Array<{ text: string; x: number; y: number; width: number; height: number }>;
+    openWindows?: Array<{ title: string; processName: string; isForeground?: boolean }>;
+    failedTargets?: Array<{ x?: number; y?: number; targetName?: string }>;
+    preferNativeInvoke?: boolean;
     windowTitle?: string;
     sessionId?: string;
     ticketId?: string;
@@ -679,6 +688,10 @@ export class FixDeskApiClient {
       action:
         | 'run_playbook'
         | 'batch'
+        | 'focus_window'
+        | 'ui_invoke'
+        | 'ui_toggle'
+        | 'ui_set_value'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -724,6 +737,13 @@ export class FixDeskApiClient {
       elementId?: number;
       snappedElement?: string;
       windowTitle?: string;
+      targetName?: string;
+      controlType?: string;
+      nativeInvokeSpec?: {
+        mode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value';
+        targetName: string;
+        controlType?: string;
+      };
       recoveryStrategy?: string;
       scrollDeltaY?: number;
       scrollDeltaX?: number;
@@ -737,6 +757,22 @@ export class FixDeskApiClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+  runComputerUseBenchmark() {
+    return this.request<{
+      version: '5.0';
+      totalScenarios: number;
+      passedScenarios: number;
+      scorePercent: number;
+      averageLatencyMs: number;
+      results: Array<{
+        id: string;
+        capability: string;
+        passed: boolean;
+        detail: string;
+        latencyMs: number;
+      }>;
+    }>('/api/ai/computer-use-benchmark', { method: 'POST' });
   }
   verifyComputerUseOutcome(payload: {
     goal: string;

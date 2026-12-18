@@ -100,6 +100,7 @@ export interface ElectronApi {
   getUiTree?: () => Promise<{
     ok: boolean;
     windowTitle?: string;
+    openWindows?: Array<{ title: string; processName: string; isForeground?: boolean }>;
     elements: Array<{
       name: string;
       controlType: string;
@@ -111,6 +112,10 @@ export interface ElectronApi {
       focused?: boolean;
       value?: string | null;
     }>;
+  }>;
+  getScreenOcr?: () => Promise<{
+    ok: boolean;
+    blocks: Array<{ text: string; x: number; y: number; width: number; height: number }>;
   }>;
 
   // AI Operations

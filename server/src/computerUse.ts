@@ -10,6 +10,10 @@ import { BUILTIN_PLAYBOOKS } from './playbooks';
 export type ComputerUseActionType =
   | 'run_playbook'
   | 'batch'
+  | 'focus_window'
+  | 'ui_invoke'
+  | 'ui_toggle'
+  | 'ui_set_value'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -21,6 +25,26 @@ export type ComputerUseActionType =
   | 'wait'
   | 'done'
   | 'escalate';
+
+export interface OpenDesktopWindow {
+  title: string;
+  processName: string;
+  isForeground?: boolean;
+}
+
+export interface OcrTextBlock {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FailedTargetRef {
+  x?: number;
+  y?: number;
+  targetName?: string;
+}
 
 export type ComputerUseRiskLevel = 'low' | 'medium' | 'high';
 
@@ -88,6 +112,13 @@ export interface ComputerUseProposal {
   elementId?: number;
   snappedElement?: string;
   windowTitle?: string;
+  targetName?: string;
+  controlType?: string;
+  nativeInvokeSpec?: {
+    mode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value';
+    targetName: string;
+    controlType?: string;
+  };
   recoveryStrategy?: string;
   needsZoomRefine?: boolean;
   zoomBox?: NormalizedCropBox;
@@ -349,6 +380,7 @@ export function assessComputerUseRisk(
   // 4. Medium-risk actions (state-mutating)
   if (
     draft.action === 'type' ||
+    draft.action === 'ui_set_value' ||
     draft.action === 'drag' ||
     draft.action === 'run_playbook' ||
     draft.action === 'batch'
@@ -359,7 +391,7 @@ export function assessComputerUseRisk(
       autoApproveEligible: false,
       riskLevel: 'medium',
       safetyReason:
-        draft.action === 'type'
+        draft.action === 'type' || draft.action === 'ui_set_value'
           ? 'Text entry onto remote machine requires review.'
           : draft.action === 'batch'
           ? `Atomic ${draft.chainedActions?.length || 1}-step action batch modifies remote desktop state.`
@@ -387,7 +419,18 @@ export function assessComputerUseRisk(
     !isTerminalAction &&
     !draft.stuckWarning &&
     draft.confidence >= 0.72 &&
-    ['scroll', 'wait', 'click', 'double_click', 'right_click', 'key', 'hotkey'].includes(draft.action);
+    [
+      'scroll',
+      'wait',
+      'focus_window',
+      'ui_invoke',
+      'ui_toggle',
+      'click',
+      'double_click',
+      'right_click',
+      'key',
+      'hotkey',
+    ].includes(draft.action);
 
   return {
     ...draft,
@@ -826,6 +869,42 @@ const INTERACTIVE_CONTROL_TYPES = new Set([
   'splitbutton',
 ]);
 
+export function extractGoalParameters(goal: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const quoted = goal.match(/["']([^"']+)["']/);
+  if (quoted?.[1]) out.value = quoted[1];
+  const email = goal.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+  if (email?.[1]) out.email = email[1];
+  const host = goal.match(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?\b/i);
+  if (host?.[1] && !email?.[1]?.endsWith(host[1])) {
+    out.host = host[1];
+    out.server = host[1];
+  } else if (out.value && /\./.test(out.value) && !/@/.test(out.value)) {
+    out.host = out.value;
+    out.server = out.value;
+  }
+  return out;
+}
+
+export function applyRecipeTemplate(raw: string | undefined, params: Record<string, string>): string | undefined {
+  if (!raw) return raw;
+  return raw.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key) => {
+    const k = String(key).toLowerCase();
+    return params[k] ?? params.value ?? match;
+  });
+}
+
+export function parameterizeStepText(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(raw.trim())) {
+    return '{{email}}';
+  }
+  if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?$/i.test(raw.trim()) && !/\.(msc|cpl|exe)$/i.test(raw.trim())) {
+    return '{{host}}';
+  }
+  return raw;
+}
+
 export async function proposeComputerUseStep(
   configOrKey: AiProviderConfig | string | null,
   params: {
@@ -839,6 +918,10 @@ export async function proposeComputerUseStep(
     lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
     uiTree?: UiTreeElement[];
+    ocrBlocks?: OcrTextBlock[];
+    openWindows?: OpenDesktopWindow[];
+    failedTargets?: FailedTargetRef[];
+    preferNativeInvoke?: boolean;
     windowTitle?: string;
     savedRecipes?: SavedRecipeMatchInput[];
   }
@@ -848,14 +931,26 @@ export async function proposeComputerUseStep(
   const previousSteps = Array.isArray(params.previousSteps) ? params.previousSteps : [];
   const stuck = detectStuckTrajectory(stepHistory);
   const indexedUiTree = indexUiTreeForSoM(params.uiTree);
+  const ocrBlocks = Array.isArray(params.ocrBlocks) ? params.ocrBlocks : [];
+  const openWindows = Array.isArray(params.openWindows) ? params.openWindows : [];
+  const failedTargets = Array.isArray(params.failedTargets) ? params.failedTargets : [];
+  const goalParams = extractGoalParameters(params.goal);
 
-  // Computer-Use 4.0 — Stage 0: Saved Organization Recipe Auto-Replay (100% repeatable human-recorded workflows)
+  const isTargetBlacklisted = (cx: number, cy: number, label: string) =>
+    failedTargets.some(
+      (ft) =>
+        (typeof ft.x === 'number' && typeof ft.y === 'number' && Math.hypot(ft.x - cx, ft.y - cy) < 0.02) ||
+        (ft.targetName && label.toLowerCase().includes(ft.targetName.toLowerCase()))
+    );
+
+  // Computer-Use 5.0 — Stage 0: Parameterized Organization Recipe Auto-Replay ({{host}}, {{email}}, {{value}})
   if (Array.isArray(params.savedRecipes) && params.savedRecipes.length > 0 && !stuck.isStuck) {
     const goalLower = params.goal.toLowerCase();
     const matchedRecipe = params.savedRecipes.find((r) => {
       if (r.platform && r.platform !== params.platform) return false;
       const patternTokens = r.goalPattern
         .toLowerCase()
+        .replace(/\{\{[^}]+\}\}/g, ' ')
         .split(/[^a-z0-9]+/)
         .filter((w) => w.length >= 3);
       if (patternTokens.length === 0) return false;
@@ -876,21 +971,27 @@ export async function proposeComputerUseStep(
           'scroll',
           'wait',
           'run_playbook',
+          'focus_window',
+          'ui_invoke',
+          'ui_toggle',
+          'ui_set_value',
         ];
         const act: ComputerUseActionType = validRecActions.includes(recStep.type as any)
           ? (recStep.type as ComputerUseActionType)
           : 'click';
+        const resolvedText = applyRecipeTemplate(recStep.text, goalParams);
+        const resolvedLabel = applyRecipeTemplate(recStep.label, goalParams);
         return assessComputerUseRisk({
           action: act,
           x: typeof recStep.x === 'number' ? clamp01(recStep.x) : undefined,
           y: typeof recStep.y === 'number' ? clamp01(recStep.y) : undefined,
-          text: recStep.text,
+          text: resolvedText,
           key: recStep.key,
           windowTitle: params.windowTitle,
-          targetLabel: `${recStep.label || `Step ${nextStepIdx + 1}`} (Recipe: ${matchedRecipe.name})`,
+          targetLabel: `${resolvedLabel || `Step ${nextStepIdx + 1}`} (Recipe: ${matchedRecipe.name})`,
           expectedOutcome: `Replays verified step ${nextStepIdx + 1}/${matchedRecipe.steps.length} from org recipe "${matchedRecipe.name}".`,
           confidence: 0.96,
-          reasoning: `Matched saved organization Computer-Use recipe "${matchedRecipe.name}" (${matchedRecipe.id}), executing step ${nextStepIdx + 1} of ${matchedRecipe.steps.length}.`,
+          reasoning: `Matched saved organization Computer-Use recipe "${matchedRecipe.name}" (${matchedRecipe.id}), executing step ${nextStepIdx + 1} of ${matchedRecipe.steps.length}${resolvedText !== recStep.text ? ` with substituted parameter "${resolvedText}"` : ''}.`,
           providerUsed: `org-recipe:${matchedRecipe.id}`,
         });
       } else {
@@ -907,33 +1008,68 @@ export async function proposeComputerUseStep(
     }
   }
 
-  // Computer-Use 4.0 — Stage 1: Native OS UI Automation (UIA) Grounding (skips disabled controls, supports replaceExisting & adaptive single-miss double_click recovery)
-  if (indexedUiTree.length > 0) {
-    const typeQuoteMatch = params.goal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
-    const wantsType = Boolean(typeQuoteMatch);
-    const textToType = typeQuoteMatch?.[1];
-    const cleanGoalForMatch = wantsType
-      ? params.goal.replace(/(?:type|enter|write|set|change|replace)\s+["'][^"']+["']/i, '')
-      : params.goal;
-    const rawWords = cleanGoalForMatch
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter(
-        (w) =>
-          w.length >= 3 &&
-          !['click', 'the', 'button', 'open', 'turn', 'mode', 'into', 'field', 'box', 'type', 'enter', 'press', 'with'].includes(w)
-      );
-
-    const expandedSets = rawWords.map((w) => {
-      for (const group of Object.values(UI_SYNONYMS)) {
-        if (group.includes(w)) return group;
-      }
-      return [w];
+  // Computer-Use 5.0 — Stage 0.5: Multi-Window Awareness & Background Window Auto-Focus
+  if (openWindows.length > 0 && !stuck.isStuck) {
+    const goalLower = params.goal.toLowerCase();
+    const bgMatch = openWindows.find((w) => {
+      if (w.isForeground) return false;
+      const tokens = `${w.title} ${w.processName}`
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(
+          (t) =>
+            t.length >= 4 &&
+            !['microsoft', 'windows', 'application', 'window', 'client', 'desktop', 'untitled'].includes(t)
+        );
+      return tokens.some((tok) => goalLower.includes(tok));
     });
+    if (bgMatch) {
+      const alreadyFocused = stepHistory.some(
+        (s) => s.action === 'focus_window' && (s.targetLabel || '').toLowerCase().includes(bgMatch.title.toLowerCase())
+      );
+      if (!alreadyFocused) {
+        return assessComputerUseRisk({
+          action: 'focus_window',
+          windowTitle: bgMatch.title,
+          targetName: bgMatch.title,
+          targetLabel: `Focus Window: ${bgMatch.title}`,
+          expectedOutcome: `Brings "${bgMatch.title}" (${bgMatch.processName}) to foreground so OS UIA controls become directly inspectable.`,
+          confidence: 0.97,
+          reasoning: `Target application "${bgMatch.title}" is running in the background (not foreground). Bringing it to front via Win32/macOS focus_window before interacting.`,
+          providerUsed: 'os-window-manager',
+        });
+      }
+    }
+  }
 
+  // Shared lexical tokenization for Stage-1 UIA and Stage-1.5 OCR grounding
+  const typeQuoteMatch = params.goal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
+  const wantsType = Boolean(typeQuoteMatch);
+  const textToType = typeQuoteMatch?.[1];
+  const cleanGoalForMatch = wantsType
+    ? params.goal.replace(/(?:type|enter|write|set|change|replace)\s+["'][^"']+["']/i, '')
+    : params.goal;
+  const rawWords = cleanGoalForMatch
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !['click', 'the', 'button', 'open', 'turn', 'mode', 'into', 'field', 'box', 'type', 'enter', 'press', 'with'].includes(w)
+    );
+  const expandedSets = rawWords.map((w) => {
+    for (const group of Object.values(UI_SYNONYMS)) {
+      if (group.includes(w)) return group;
+    }
+    return [w];
+  });
+
+  // Computer-Use 5.0 — Stage 1: Native OS UI Automation (UIA) Grounding + Native Invoke Pattern + Self-Healing Ladder
+  if (indexedUiTree.length > 0 && expandedSets.length > 0) {
     const scored = indexedUiTree
       .map((el) => {
         if (el.isEnabled === false) return { el, score: 0 };
+        if (isTargetBlacklisted(el.cx, el.cy, el.name)) return { el, score: 0 };
         const elName = (el.name || '').toLowerCase();
         const ctLower = (el.controlType || '').toLowerCase();
         if (!elName) return { el, score: 0 };
@@ -951,30 +1087,39 @@ export async function proposeComputerUseStep(
     if (best && best.score >= 0.55) {
       const cx = best.el.cx;
       const cy = best.el.cy;
+      const ctLower = (best.el.controlType || '').toLowerCase();
+      const isToggleCtrl = ctLower === 'checkbox' || ctLower === 'toggleswitch';
+      const nativeMode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value' = wantsType
+        ? 'ui_set_value'
+        : isToggleCtrl
+        ? 'ui_toggle'
+        : 'ui_invoke';
+
       const prevSameTarget = stepHistory.filter(
         (s) =>
-          typeof s.x === 'number' &&
-          typeof s.y === 'number' &&
-          Math.hypot(s.x - cx, s.y - cy) < 0.02
+          (typeof s.x === 'number' && typeof s.y === 'number' && Math.hypot(s.x - cx, s.y - cy) < 0.02) ||
+          (s.targetLabel && s.targetLabel.toLowerCase().includes(best.el.name.toLowerCase()))
       );
-      const alreadyTargeted = prevSameTarget.some(
-        (s) => s.action === (wantsType ? 'type' : 'click')
+      const alreadyTargeted = prevSameTarget.some((s) =>
+        ['type', 'ui_set_value', 'click', 'ui_invoke', 'ui_toggle'].includes(s.action)
       );
       const alreadyDoubleClicked = prevSameTarget.some((s) => s.action === 'double_click');
+      const alreadyNativeInvoked = prevSameTarget.some((s) => ['ui_invoke', 'ui_toggle'].includes(s.action));
       const lastHitHadNoEffect =
-        prevSameTarget.length === 1 &&
-        prevSameTarget[0].action === 'click' &&
-        typeof prevSameTarget[0].screenDiffPct === 'number' &&
-        prevSameTarget[0].screenDiffPct < 1.0 &&
-        (typeof prevSameTarget[0].localDiffPct !== 'number' || prevSameTarget[0].localDiffPct < 1.5);
+        prevSameTarget.length >= 1 &&
+        typeof prevSameTarget[prevSameTarget.length - 1].screenDiffPct === 'number' &&
+        prevSameTarget[prevSameTarget.length - 1].screenDiffPct! < 1.0 &&
+        (typeof prevSameTarget[prevSameTarget.length - 1].localDiffPct !== 'number' ||
+          prevSameTarget[prevSameTarget.length - 1].localDiffPct! < 1.5);
 
       if (!alreadyTargeted) {
         if (wantsType && textToType) {
           const hasExistingValue = typeof best.el.value === 'string' && best.el.value.trim().length > 0;
           const replaceExisting =
             hasExistingValue || /\b(replace|overwrite|change|clear|set)\b/i.test(params.goal);
+          const useNative = Boolean(params.preferNativeInvoke && params.platform === 'win32' && !/\band\s+(?:press\s+)?enter\b/i.test(params.goal));
           return assessComputerUseRisk({
-            action: 'type',
+            action: useNative ? 'ui_set_value' : 'type',
             x: cx,
             y: cy,
             text: textToType,
@@ -982,35 +1127,45 @@ export async function proposeComputerUseStep(
             pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(params.goal),
             elementId: best.el.id,
             snappedElement: best.el.name,
+            targetName: best.el.name,
+            controlType: best.el.controlType,
+            nativeInvokeSpec: { mode: 'ui_set_value', targetName: best.el.name, controlType: best.el.controlType },
             windowTitle: params.windowTitle,
             targetLabel: `[#${best.el.id}] ${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
-            expectedOutcome: `Focuses "${best.el.name}" input box${replaceExisting ? ', clears existing text,' : ''} and types "${textToType}".`,
-            confidence: 0.97,
-            reasoning: `Matched native OS Accessibility input [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at exact center (${cx}, ${cy})${replaceExisting ? ' with Ctrl+A/Backspace clear-before-type' : ''}.`,
-            providerUsed: 'os-uia-tree',
+            expectedOutcome: `Sets "${best.el.name}" input box${replaceExisting ? ' (clearing stale text)' : ''} to "${textToType}".`,
+            confidence: 0.98,
+            reasoning: `Matched native OS Accessibility input [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at exact center (${cx}, ${cy})${useNative ? ' using direct ValuePattern.SetValue' : replaceExisting ? ' with Ctrl+A/Backspace clear-before-type' : ''}.`,
+            providerUsed: useNative ? 'os-uia-native' : 'os-uia-tree',
           });
         }
+        const useNative = Boolean(params.preferNativeInvoke && params.platform === 'win32');
         return assessComputerUseRisk({
-          action: 'click',
+          action: useNative ? nativeMode : 'click',
           x: cx,
           y: cy,
           elementId: best.el.id,
           snappedElement: best.el.name,
+          targetName: best.el.name,
+          controlType: best.el.controlType,
+          nativeInvokeSpec: { mode: nativeMode, targetName: best.el.name, controlType: best.el.controlType },
           windowTitle: params.windowTitle,
           targetLabel: `[#${best.el.id}] ${best.el.name} (${best.el.controlType} via OS UIA Tree)`,
-          expectedOutcome: `Activates native OS control "${best.el.name}" directly via Accessibility bounding box.`,
-          confidence: 0.98,
-          reasoning: `Matched enabled native OS Accessibility element [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) with exact bounding-box center (${cx}, ${cy}).`,
-          providerUsed: 'os-uia-tree',
+          expectedOutcome: `Activates native OS control "${best.el.name}" ${useNative ? 'directly via OS Accessibility Pattern API (DPI/occlusion immune)' : 'via exact Accessibility bounding box'}.`,
+          confidence: useNative ? 0.99 : 0.98,
+          reasoning: `Matched enabled native OS Accessibility element [#${best.el.id}] "${best.el.name}" (${best.el.controlType}) at (${cx}, ${cy})${useNative ? ` using direct ${nativeMode}` : ''}.`,
+          providerUsed: useNative ? 'os-uia-native' : 'os-uia-tree',
         });
       } else if (!wantsType && lastHitHadNoEffect && !alreadyDoubleClicked) {
-        // Adaptive Recovery: single click on list item/icon had no effect -> try double_click before escalating
+        // Self-Healing Ladder Step 1: pixel click had < 1% change -> try double_click
         return assessComputerUseRisk({
           action: 'double_click',
           x: cx,
           y: cy,
           elementId: best.el.id,
           snappedElement: best.el.name,
+          targetName: best.el.name,
+          controlType: best.el.controlType,
+          nativeInvokeSpec: { mode: nativeMode, targetName: best.el.name, controlType: best.el.controlType },
           windowTitle: params.windowTitle,
           recoveryStrategy: 'Single click produced < 1% change; escalating to double_click on the same UIA element.',
           targetLabel: `[#${best.el.id}] ${best.el.name} (Adaptive Double-Click Recovery)`,
@@ -1018,6 +1173,84 @@ export async function proposeComputerUseStep(
           confidence: 0.9,
           reasoning: `Previous single click on [#${best.el.id}] "${best.el.name}" had < 1% visual change. Retrying with double_click to open list item / desktop shortcut.`,
           providerUsed: 'os-uia-tree',
+        });
+      } else if (!wantsType && lastHitHadNoEffect && alreadyDoubleClicked && !alreadyNativeInvoked && params.platform === 'win32') {
+        // Self-Healing Ladder Step 2: pixel click & double_click missed (e.g. DPI scaling / toast overlap) -> direct OS UIA InvokePattern!
+        return assessComputerUseRisk({
+          action: nativeMode,
+          x: cx,
+          y: cy,
+          elementId: best.el.id,
+          snappedElement: best.el.name,
+          targetName: best.el.name,
+          controlType: best.el.controlType,
+          windowTitle: params.windowTitle,
+          recoveryStrategy: `Pixel click & double_click had no effect; switching to DPI-immune native OS ${nativeMode}.`,
+          targetLabel: `[#${best.el.id}] ${best.el.name} (Native OS ${nativeMode} Recovery)`,
+          expectedOutcome: `Invokes "${best.el.name}" directly through Windows UI Automation pattern API bypassing pointer coordinates.`,
+          confidence: 0.94,
+          reasoning: `Pointer clicks on "${best.el.name}" produced < 1% change (possible DPI scaling mismatch or overlay). Executing direct OS Accessibility ${nativeMode}.`,
+          providerUsed: 'os-uia-native',
+        });
+      }
+    }
+  }
+
+  // Computer-Use 5.0 — Stage 1.5: Native OS OCR Text-Box Grounding (works on Citrix, RDP, Canvas, & legacy apps with 0 UIA!)
+  if (ocrBlocks.length > 0 && expandedSets.length > 0) {
+    const ocrScored = ocrBlocks
+      .map((blk) => {
+        const cx = Number(clamp01(blk.x + blk.width / 2).toFixed(4));
+        const cy = Number(clamp01(blk.y + blk.height / 2).toFixed(4));
+        if (!blk.text || blk.width <= 0 || blk.height <= 0 || isTargetBlacklisted(cx, cy, blk.text)) {
+          return { blk, cx, cy, score: 0 };
+        }
+        const txtLower = blk.text.toLowerCase();
+        const hits = expandedSets.filter((syns) => syns.some((s) => txtLower.includes(s))).length;
+        if (hits === 0) return { blk, cx, cy, score: 0 };
+        const baseScore = hits / Math.max(1, expandedSets.length);
+        // Prefer compact button-like labels over long sentences
+        const compactness = blk.text.length <= 32 ? 1.2 : 0.9;
+        return { blk, cx, cy, score: baseScore * compactness };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const bestOcr = ocrScored[0];
+    if (bestOcr && bestOcr.score >= 0.55) {
+      const targetX = wantsType
+        ? Number(clamp01(bestOcr.blk.x + bestOcr.blk.width + 0.08).toFixed(4))
+        : bestOcr.cx;
+      const targetY = bestOcr.cy;
+      const alreadyHit = stepHistory.some(
+        (s) => typeof s.x === 'number' && typeof s.y === 'number' && Math.hypot(s.x - targetX, s.y - targetY) < 0.02
+      );
+      if (!alreadyHit) {
+        if (wantsType && textToType) {
+          return assessComputerUseRisk({
+            action: 'type',
+            x: targetX,
+            y: targetY,
+            text: textToType,
+            replaceExisting: true,
+            pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(params.goal),
+            windowTitle: params.windowTitle,
+            targetLabel: `${bestOcr.blk.text} (Input adjacent to OS OCR label)`,
+            expectedOutcome: `Clicks input beside OCR label "${bestOcr.blk.text}" and types "${textToType}".`,
+            confidence: 0.91,
+            reasoning: `UIA unavailable; located label "${bestOcr.blk.text}" via native OS OCR and targeted adjacent input at (${targetX}, ${targetY}).`,
+            providerUsed: 'os-ocr-tree',
+          });
+        }
+        return assessComputerUseRisk({
+          action: 'click',
+          x: targetX,
+          y: targetY,
+          windowTitle: params.windowTitle,
+          targetLabel: `${bestOcr.blk.text} (via OS OCR)`,
+          expectedOutcome: `Clicks visible on-screen text "${bestOcr.blk.text}" located by native OS OCR.`,
+          confidence: 0.93,
+          reasoning: `UIA did not expose this control (e.g. Citrix/RDP/Canvas/legacy UI); grounded exact text "${bestOcr.blk.text}" via native OS OCR at (${targetX}, ${targetY}).`,
+          providerUsed: 'os-ocr-tree',
         });
       }
     }

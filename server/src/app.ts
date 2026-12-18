@@ -44,6 +44,7 @@ import {
   refineComputerUseTarget,
   verifyComputerUseOutcome,
 } from './computerUse';
+import { runComputerUseBenchmark } from './computerUseRunner';
 import {
   buildOidcAuthorizeUrl,
   discoverOidcMetadata,
@@ -811,6 +812,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       'anthropic',
       'gemini',
       'ollama',
+      'colab_gpu',
       'openai_compatible',
     ];
 
@@ -2617,6 +2619,10 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         lastLocalDiffPct,
         screenResolution,
         uiTree,
+        ocrBlocks,
+        openWindows,
+        failedTargets,
+        preferNativeInvoke,
         windowTitle,
         sessionId,
         ticketId,
@@ -2641,6 +2647,10 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
             ? { width: screenResolution.width, height: screenResolution.height }
             : undefined,
         uiTree: Array.isArray(uiTree) ? uiTree : undefined,
+        ocrBlocks: Array.isArray(ocrBlocks) ? ocrBlocks : undefined,
+        openWindows: Array.isArray(openWindows) ? openWindows : undefined,
+        failedTargets: Array.isArray(failedTargets) ? failedTargets : undefined,
+        preferNativeInvoke: Boolean(preferNativeInvoke),
         windowTitle: typeof windowTitle === 'string' ? windowTitle : undefined,
         savedRecipes: listComputerUseRecipes(db, req.auth!.orgId),
       });
@@ -2769,6 +2779,163 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       res.json(result);
     }
   );
+
+  app.post(
+    '/api/ai/computer-use-benchmark',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (_req, res) => {
+      try {
+        const report = await runComputerUseBenchmark();
+        res.json(report);
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || 'Computer-Use benchmark failed' });
+      }
+    }
+  );
+
+  // Computer-Use 5.0: Export verified trajectories as JSONL for Google Colab QLoRA fine-tuning
+  app.get(
+    '/api/ai/computer-use-export-dataset',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    (req, res) => {
+      const rows = db
+        .prepare(
+          `SELECT goal, action, target_label, coords_json, risk_level, confidence, decision, screen_diff_pct, reasoning, created_at
+           FROM computer_use_steps
+           WHERE organization_id = ? AND decision IN ('approved', 'auto_approved')
+           ORDER BY created_at DESC LIMIT 500`
+        )
+        .all(req.auth!.orgId) as any[];
+      const lines = rows.map((r) =>
+        JSON.stringify({
+          messages: [
+            { role: 'system', content: 'You are FixDesk AI Computer-Use 5.0 enterprise IT operator.' },
+            { role: 'user', content: `GOAL: ${r.goal}` },
+            {
+              role: 'assistant',
+              content: JSON.stringify({
+                action: r.action,
+                targetLabel: r.target_label,
+                coords: r.coords_json ? JSON.parse(r.coords_json) : null,
+                reasoning: r.reasoning,
+              }),
+            },
+          ],
+          meta: { decision: r.decision, screenDiffPct: r.screen_diff_pct, createdAt: r.created_at },
+        })
+      );
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="fixdesk-cu-dataset.jsonl"');
+      res.send(lines.join('\n') + (lines.length ? '\n' : ''));
+    }
+  );
+
+  // --- Direct Rust Desktop App, Endpoint Agent & Colab Notebook Download Center ---
+
+  const resolveDownloadArtifacts = () => {
+    const cwd = process.cwd();
+    const tauriNsisDir = path.join(cwd, 'src-tauri/target/release/bundle/nsis');
+    const tauriMsiDir = path.join(cwd, 'src-tauri/target/release/bundle/msi');
+    const findFirstFile = (dir: string, ext: string): string | null => {
+      if (!fs.existsSync(dir)) return null;
+      const hit = fs.readdirSync(dir).find((f) => f.toLowerCase().endsWith(ext));
+      return hit ? path.join(dir, hit) : null;
+    };
+    const tauriInstaller =
+      findFirstFile(tauriNsisDir, '.exe') ||
+      findFirstFile(tauriMsiDir, '.msi') ||
+      (fs.existsSync(path.join(cwd, 'src-tauri/target/release/fixdesk-desktop.exe'))
+        ? path.join(cwd, 'src-tauri/target/release/fixdesk-desktop.exe')
+        : null);
+
+    const catalog = [
+      {
+        id: 'fixdesk-desktop-tauri',
+        name: 'FixDesk Desktop App (Native Rust / Tauri v2)',
+        platform: 'Windows x64 (~10 MB)',
+        category: 'desktop',
+        filename: tauriInstaller ? path.basename(tauriInstaller) : 'FixDesk-Desktop-Setup.exe',
+        filePath: tauriInstaller,
+        description: 'Native Rust + WebView2 desktop app (no Electron/Chromium bloat) with built-in UIA & OCR.',
+      },
+      {
+        id: 'fixdesk-agent-win64',
+        name: 'FixDesk Rust Endpoint Agent',
+        platform: 'Windows x64 (.exe)',
+        category: 'agent',
+        filename: 'fixdesk-agent.exe',
+        filePath: path.join(cwd, 'sidecars/fixdesk-agent/target/release/fixdesk-agent.exe'),
+        description: 'Lightweight Rust background service (heartbeat, patch management, live PTY, allowlisted playbooks).',
+      },
+      {
+        id: 'fixdesk-input-win64',
+        name: 'FixDesk Rust Computer-Use Sidecar',
+        platform: 'Windows x64 (.exe)',
+        category: 'agent',
+        filename: 'fixdesk-input.exe',
+        filePath: path.join(cwd, 'sidecars/fixdesk-input/target/release/fixdesk-input.exe'),
+        description: 'Native Rust OS input driver with Windows UIA tree, WinRT OCR, window switcher, and atomic batches.',
+      },
+      {
+        id: 'install-windows-ps1',
+        name: 'Windows Zero-Touch Fleet Installer',
+        platform: 'Windows (PowerShell)',
+        category: 'installer',
+        filename: 'install-windows.ps1',
+        filePath: path.join(cwd, 'deploy/install-windows.ps1'),
+        description: 'Silent Intune / GPO enrollment script registering FixDesk Agent as a Windows Service.',
+      },
+      {
+        id: 'install-macos-sh',
+        name: 'macOS Fleet Installer Script',
+        platform: 'macOS (.sh / Jamf)',
+        category: 'installer',
+        filename: 'install-macos.sh',
+        filePath: path.join(cwd, 'deploy/install-macos.sh'),
+        description: 'LaunchDaemon installer for macOS endpoints via Jamf, Kandji, or terminal.',
+      },
+      {
+        id: 'colab-gpu-notebook',
+        name: 'Google Colab GPU Vision Server (UI-TARS / Qwen2.5-VL)',
+        platform: 'Google Colab (.ipynb)',
+        category: 'ai',
+        filename: 'FixDesk_Colab_GPU_ComputerUse_Server.ipynb',
+        filePath: path.join(cwd, 'notebooks/FixDesk_Colab_GPU_ComputerUse_Server.ipynb'),
+        description: '1-click Colab GPU notebook hosting 4-bit UI-TARS-1.5-7B / Qwen2.5-VL over a free Cloudflare Tunnel.',
+      },
+    ];
+
+    return catalog.map((item) => {
+      const exists = Boolean(item.filePath && fs.existsSync(item.filePath));
+      const sizeBytes = exists && item.filePath ? fs.statSync(item.filePath).size : 0;
+      return {
+        ...item,
+        available: exists,
+        sizeBytes,
+        downloadUrl: `/api/downloads/${encodeURIComponent(item.id)}`,
+      };
+    });
+  };
+
+  app.get('/api/downloads/manifest', (_req, res) => {
+    const items = resolveDownloadArtifacts().map(({ filePath: _fp, ...pub }) => pub);
+    res.json({ version: '0.3.0', runtime: 'rust-tauri-v2', items });
+  });
+
+  app.get('/api/downloads/:id', (req, res) => {
+    const item = resolveDownloadArtifacts().find((a) => a.id === req.params.id);
+    if (!item || !item.available || !item.filePath) {
+      res.status(404).json({
+        error: item
+          ? `${item.name} has not been compiled on this server yet. Run "npm run tauri:build" to produce the native Rust desktop installer.`
+          : 'Download artifact not found.',
+      });
+      return;
+    }
+    res.download(item.filePath, item.filename);
+  });
 
   app.post(
     '/api/ai/computer-use-record',

@@ -31,6 +31,9 @@ struct InputAction {
     press_enter: Option<bool>,
     replace_existing: Option<bool>,
     actions: Option<Vec<InputAction>>,
+    window_title: Option<String>,
+    target_name: Option<String>,
+    control_type: Option<String>,
     delta_x: Option<i32>,
     delta_y: Option<i32>,
     duration_ms: Option<u64>,
@@ -421,6 +424,40 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             }
             Ok(())
         }
+        "focus_window" => {
+            let query = action
+                .window_title
+                .as_deref()
+                .or(action.target_name.as_deref())
+                .or(action.text.as_deref())
+                .ok_or_else(|| "Missing 'windowTitle' for focus_window".to_string())?;
+            focus_os_window(query)
+        }
+        "ui_invoke" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_invoke".to_string())?;
+            invoke_os_ui_element(name, action.control_type.as_deref(), "invoke", None)
+        }
+        "ui_toggle" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_toggle".to_string())?;
+            invoke_os_ui_element(name, action.control_type.as_deref(), "toggle", None)
+        }
+        "ui_set_value" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_set_value".to_string())?;
+            let val = action
+                .text
+                .as_deref()
+                .ok_or_else(|| "Missing 'text' for ui_set_value".to_string())?;
+            invoke_os_ui_element(name, action.control_type.as_deref(), "set_value", Some(val))
+        }
         "wait" => {
             let ms = action.duration_ms.unwrap_or(500).min(5000);
             thread::sleep(Duration::from_millis(ms));
@@ -494,6 +531,21 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                     return Err("Nested batch actions are not allowed".to_string());
                 }
                 validate_dry_run(sub)?;
+            }
+        }
+        "focus_window" => {
+            if action.window_title.is_none() && action.target_name.is_none() && action.text.is_none() {
+                return Err("focus_window requires windowTitle or targetName".to_string());
+            }
+        }
+        "ui_invoke" | "ui_toggle" => {
+            if action.target_name.is_none() {
+                return Err(format!("{} requires targetName", action.action_type));
+            }
+        }
+        "ui_set_value" => {
+            if action.target_name.is_none() || action.text.is_none() {
+                return Err("ui_set_value requires targetName and text".to_string());
             }
         }
         "click" | "right_click" | "double_click" | "mouse_down" | "mouse_up" | "scroll"
@@ -699,12 +751,276 @@ JSON.stringify({{ windowTitle: winTitle, elements: out }});
     (String::new(), Vec::new())
 }
 
+fn escape_ps_single_quoted(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('\'', "''")
+}
+
+fn list_os_windows() -> Vec<serde_json::Value> {
+    if cfg!(target_os = "windows") {
+        let ps = r#"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG2 { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }' -ErrorAction SilentlyContinue
+$fg = [Win32FG2]::GetForegroundWindow()
+$wins = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Select-Object -First 25 | ForEach-Object {
+  [PSCustomObject]@{
+    title = $_.MainWindowTitle.Substring(0, [Math]::Min($_.MainWindowTitle.Length, 100))
+    processName = $_.ProcessName
+    isForeground = ($_.MainWindowHandle -eq $fg)
+  }
+})
+if ($wins.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject @($wins) -Compress }
+"#;
+        if let Ok(output) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(arr) = val.as_array() {
+                    return arr.clone();
+                } else if val.is_object() {
+                    return vec![val];
+                }
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        let jxa = r#"
+const se = Application('System Events');
+const procs = se.applicationProcesses.whose({ backgroundOnly: false })();
+const out = [];
+for (const p of procs) {
+  try {
+    const name = String(p.name() || '');
+    const front = Boolean(p.frontmost());
+    let title = name;
+    if (p.windows.length > 0) title = String(p.windows[0].name() || name);
+    if (title) out.push({ title: title.slice(0, 100), processName: name, isForeground: front });
+  } catch (_) {}
+}
+JSON.stringify(out.slice(0, 25));
+"#;
+        if let Ok(output) = std::process::Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", jxa])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(arr) = val.as_array() {
+                    return arr.clone();
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn focus_os_window(query: &str) -> Result<(), String> {
+    let safe_q = escape_ps_single_quoted(query);
+    if cfg!(target_os = "windows") {
+        let ps = format!(
+            r#"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Focus {{ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); }}' -ErrorAction SilentlyContinue
+$q = '{safe_q}'.ToLower()
+$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle.ToLower().Contains($q) -or $_.ProcessName.ToLower().Contains($q)) }} | Select-Object -First 1
+if ($null -eq $proc) {{ Write-Error "Window not found: $q"; exit 1 }}
+[Win32Focus]::ShowWindowAsync($proc.MainWindowHandle, 9) | Out-Null
+[Win32Focus]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+Write-Output 'OK'
+"#
+        );
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .map_err(|e| format!("Failed to spawn focus_window helper: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let safe_mac = query.replace('"', "");
+        let script = format!(
+            r#"tell application "System Events" to set frontmost of (first process whose name contains "{safe_mac}") to true"#
+        );
+        let output = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Failed to focus macOS window: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Err("focus_window is supported on Windows and macOS".to_string())
+}
+
+fn invoke_os_ui_element(
+    target_name: &str,
+    control_type: Option<&str>,
+    mode: &str,
+    value_text: Option<&str>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct UIA pattern invocation is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let safe_ct = escape_ps_single_quoted(control_type.unwrap_or(""));
+    let safe_val = escape_ps_single_quoted(value_text.unwrap_or(""));
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG3 {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$hwnd = [Win32FG3]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Error 'No active foreground window'; exit 1 }}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wantName = '{safe_name}'.ToLower()
+$wantCt = '{safe_ct}'.ToLower()
+$found = $null
+for ($i = 0; $i -lt $all.Count; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) {{ continue }}
+    $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+    if (-not $n.Contains($wantName)) {{ continue }}
+    $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','').ToLower()
+    if ($wantCt -and $ct -ne $wantCt) {{ continue }}
+    $found = $el; break
+  }} catch {{}}
+}}
+if ($null -eq $found) {{ Write-Error "UIA element not found: {safe_name}"; exit 1 }}
+if ('{mode}' -eq 'set_value') {{
+  if ($found.Current.IsPassword) {{ Write-Error 'Refusing programmatic set_value on password field'; exit 1 }}
+  $vp = $null
+  if ($found.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+    $vp.SetValue('{safe_val}')
+    Write-Output 'OK'; exit 0
+  }}
+  Write-Error 'Control does not support ValuePattern'; exit 1
+}}
+if ('{mode}' -eq 'toggle') {{
+  $tp = $null
+  if ($found.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
+    $tp.Toggle()
+    Write-Output 'OK'; exit 0
+  }}
+}}
+$ip = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {{
+  $ip.Invoke()
+  Write-Output 'OK'; exit 0
+}}
+$tp2 = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp2)) {{
+  $tp2.Toggle()
+  Write-Output 'OK'; exit 0
+}}
+$sp = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {{
+  $sp.Select()
+  Write-Output 'OK'; exit 0
+}}
+Write-Error 'Control supports neither Invoke, Toggle, nor SelectionItem pattern'; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute UIA invoke helper: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+fn dump_os_screen_ocr(display_w: i32, display_h: i32) -> Vec<serde_json::Value> {
+    let sw = display_w.max(1);
+    let sh = display_h.max(1);
+    if cfg!(target_os = "windows") {
+        let ps = format!(
+            r#"
+Add-Type -AssemblyName System.Drawing
+$sw = {sw}; $sh = {sh}
+$tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "fixdesk_ocr_" + [Guid]::NewGuid().ToString("N") + ".png")
+try {{
+  $bmp = New-Object System.Drawing.Bitmap($sw, $sh)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+  $null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime]
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+  function Await($op, $t) {{ $m = $asTaskGeneric.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }}
+  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $softBmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  $res = Await ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+  $out = @()
+  foreach ($line in $res.Lines) {{
+    if ($out.Count -ge 140) {{ break }}
+    $txt = [string]$line.Text
+    if (-not $txt -or $line.Words.Count -eq 0) {{ continue }}
+    $minX = 999999.0; $minY = 999999.0; $maxX = 0.0; $maxY = 0.0
+    foreach ($w in $line.Words) {{
+      $r = $w.BoundingRect
+      if ($r.X -lt $minX) {{ $minX = $r.X }}
+      if ($r.Y -lt $minY) {{ $minY = $r.Y }}
+      if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
+      if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+    }}
+    $bw = $maxX - $minX; $bh = $maxY - $minY
+    if ($bw -gt 4 -and $bh -gt 4) {{
+      $out += [PSCustomObject]@{{
+        text = $txt.Substring(0, [Math]::Min($txt.Length, 100))
+        x = [Math]::Round([Math]::Max(0, [Math]::Min(1, $minX / $sw)), 4)
+        y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $minY / $sh)), 4)
+        width = [Math]::Round([Math]::Min(1, $bw / $sw), 4)
+        height = [Math]::Round([Math]::Min(1, $bh / $sh), 4)
+      }}
+    }}
+  }}
+  if ($out.Count -eq 0) {{ Write-Output '[]' }} else {{ ConvertTo-Json -InputObject @($out) -Compress }}
+}} catch {{
+  Write-Output '[]'
+}} finally {{
+  if (Test-Path $tmp) {{ Remove-Item -Force $tmp -ErrorAction SilentlyContinue }}
+}}
+"#
+        );
+        if let Ok(output) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(arr) = val.as_array() {
+                    return arr.clone();
+                } else if val.is_object() {
+                    return vec![val];
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let daemon = args.iter().any(|a| a == "--daemon");
     let check = args.iter().any(|a| a == "--check");
     let ui_tree = args.iter().any(|a| a == "--ui-tree");
+    let ocr = args.iter().any(|a| a == "--ocr");
+    let windows = args.iter().any(|a| a == "--windows");
 
     let mut enigo = match Enigo::new(&Settings::default()) {
         Ok(instance) => instance,
@@ -715,10 +1031,43 @@ fn main() {
         }
     };
 
+    if windows {
+        let open_windows = list_os_windows();
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "count": open_windows.len(),
+                "windows": open_windows
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
+
+    if ocr {
+        let (dw, dh) = enigo.main_display().unwrap_or((1920, 1080));
+        let blocks = dump_os_screen_ocr(dw, dh);
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "display": [dw, dh],
+                "count": blocks.len(),
+                "blocks": blocks
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
+
     if ui_tree {
-        // Item #11 + CU 4.0: Read native OS Accessibility / Windows UI Automation elements + active window title
+        // Item #11 + CU 5.0: Read native OS Accessibility elements + active window title + open desktop windows
         let (dw, dh) = enigo.main_display().unwrap_or((1920, 1080));
         let (window_title, elements) = dump_os_ui_tree(dw, dh);
+        let open_windows = list_os_windows();
         println!(
             "{}",
             serde_json::to_string(&serde_json::json!({
@@ -726,6 +1075,7 @@ fn main() {
                 "platform": std::env::consts::OS,
                 "display": [dw, dh],
                 "windowTitle": window_title,
+                "openWindows": open_windows,
                 "count": elements.len(),
                 "elements": elements
             }))
@@ -752,6 +1102,9 @@ fn main() {
                 press_enter: None,
                 replace_existing: None,
                 actions: None,
+                window_title: None,
+                target_name: None,
+                control_type: None,
                 delta_x: None,
                 delta_y: None,
                 duration_ms: None,
@@ -885,5 +1238,22 @@ mod tests {
         )
         .expect("nested batch json");
         assert!(validate_dry_run(&nested_batch).is_err());
+
+        let focus_win: InputAction =
+            serde_json::from_str(r#"{"type":"focus_window","windowTitle":"Microsoft Outlook"}"#)
+                .expect("valid focus_window");
+        assert!(validate_dry_run(&focus_win).is_ok());
+
+        let ui_invoke: InputAction =
+            serde_json::from_str(r#"{"type":"ui_invoke","targetName":"Disconnect","controlType":"Button"}"#)
+                .expect("valid ui_invoke");
+        assert!(validate_dry_run(&ui_invoke).is_ok());
+
+        let ui_set: InputAction =
+            serde_json::from_str(r#"{"type":"ui_set_value","targetName":"Server Name","text":"vpn.acme.com"}"#)
+                .expect("valid ui_set_value");
+        assert!(validate_dry_run(&ui_set).is_ok());
+
+        assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }
 }

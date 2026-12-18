@@ -1,0 +1,599 @@
+import { scrubPII } from '../../electron/commandSecurity';
+import type { AiProviderConfig } from './ai';
+import {
+  assessComputerUseRisk,
+  decomposeComputerUseGoal,
+  detectStuckTrajectory,
+  indexUiTreeForSoM,
+  parameterizeStepText,
+  planBuiltinDeepOsBatch,
+  proposeComputerUseStep,
+  resolveSoMElementId,
+  snapToNearestUiElement,
+  verifyComputerUseOutcome,
+  type ComputerUseProposal,
+  type ComputerUseStepHistoryEntry,
+  type ComputerUseSubTask,
+  type ComputerUseVerifyResult,
+  type FailedTargetRef,
+  type OcrTextBlock,
+  type OpenDesktopWindow,
+  type SavedRecipeMatchInput,
+  type UiTreeElement,
+} from './computerUse';
+
+export interface DesktopObservation {
+  windowTitle: string;
+  openWindows: OpenDesktopWindow[];
+  uiTree: UiTreeElement[];
+  ocrBlocks: OcrTextBlock[];
+  screenshotBase64?: string;
+}
+
+export interface AutonomousExecutorAdapter {
+  observe: () => Promise<DesktopObservation>;
+  execute: (proposal: ComputerUseProposal) => Promise<{
+    ok: boolean;
+    screenDiffPct: number;
+    localDiffPct: number;
+    error?: string;
+  }>;
+}
+
+export interface CompiledOrgRecipe {
+  name: string;
+  goalPattern: string;
+  platform: string;
+  steps: Array<{
+    type: string;
+    label?: string;
+    x?: number;
+    y?: number;
+    key?: string;
+    text?: string;
+  }>;
+}
+
+export interface AutonomousEpisodeTraceItem {
+  step: number;
+  proposal: ComputerUseProposal;
+  executed: boolean;
+  screenDiffPct?: number;
+  localDiffPct?: number;
+  verification?: ComputerUseVerifyResult;
+  pauseReason?: string;
+}
+
+export interface AutonomousEpisodeResult {
+  status: 'completed' | 'paused_for_approval' | 'paused_uac_or_error' | 'escalated' | 'max_steps_reached';
+  goal: string;
+  stepsExecuted: number;
+  subTasks: ComputerUseSubTask[];
+  trace: AutonomousEpisodeTraceItem[];
+  failedTargets: FailedTargetRef[];
+  compiledRecipe?: CompiledOrgRecipe;
+  summary: string;
+}
+
+export function compileParameterizedRecipeFromTrace(
+  goal: string,
+  platform: string,
+  trace: AutonomousEpisodeTraceItem[]
+): CompiledOrgRecipe | undefined {
+  const succeeded = trace.filter(
+    (t) =>
+      t.executed &&
+      !['done', 'escalate', 'wait'].includes(t.proposal.action) &&
+      t.verification?.status !== 'no_effect' &&
+      t.verification?.status !== 'uac_or_error'
+  );
+  if (succeeded.length === 0) return undefined;
+
+  const cleanGoalPattern = goal
+    .replace(/["'][^"']+["']/g, '')
+    .replace(/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g, '')
+    .replace(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  return {
+    name: `Auto-Learned: ${goal.slice(0, 52)}`,
+    goalPattern: cleanGoalPattern || goal.toLowerCase().slice(0, 60),
+    platform,
+    steps: succeeded.map((t) => ({
+      type: t.proposal.action,
+      label: t.proposal.snappedElement || t.proposal.targetName || t.proposal.targetLabel,
+      x: t.proposal.x,
+      y: t.proposal.y,
+      key: t.proposal.key,
+      text: parameterizeStepText(t.proposal.text),
+    })),
+  };
+}
+
+/**
+ * Computer-Use 5.0 Autonomous Closed-Loop Runner.
+ * Runs Plan -> Policy Gate -> Act -> Observe -> Verify -> Self-Heal -> Auto-Compile Recipe.
+ * Never auto-executes HIGH-risk or safety-blocked steps.
+ */
+export async function runAutonomousComputerUseEpisode(
+  configOrKey: AiProviderConfig | string | null,
+  params: {
+    goal: string;
+    platform: string;
+    maxSteps?: number;
+    allowMediumAutoApprove?: boolean;
+    preferNativeInvoke?: boolean;
+    savedRecipes?: SavedRecipeMatchInput[];
+  },
+  adapter: AutonomousExecutorAdapter
+): Promise<AutonomousEpisodeResult> {
+  const maxSteps = Math.max(1, Math.min(12, params.maxSteps ?? 8));
+  const decomp = await decomposeComputerUseGoal(configOrKey, {
+    goal: params.goal,
+    platform: params.platform,
+  });
+  const subTasks = decomp.subTasks.map((s) => ({ ...s }));
+  const stepHistory: ComputerUseStepHistoryEntry[] = [];
+  const failedTargets: FailedTargetRef[] = [];
+  const trace: AutonomousEpisodeTraceItem[] = [];
+  let lastScreenDiffPct: number | undefined;
+  let lastLocalDiffPct: number | undefined;
+
+  for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx++) {
+    const beforeObs = await adapter.observe();
+    const proposal = await proposeComputerUseStep(configOrKey, {
+      goal: params.goal,
+      platform: params.platform,
+      screenshotBase64: beforeObs.screenshotBase64,
+      stepHistory,
+      lastScreenDiffPct,
+      lastLocalDiffPct,
+      uiTree: beforeObs.uiTree,
+      ocrBlocks: beforeObs.ocrBlocks,
+      openWindows: beforeObs.openWindows,
+      failedTargets,
+      preferNativeInvoke: params.preferNativeInvoke,
+      windowTitle: beforeObs.windowTitle,
+      savedRecipes: params.savedRecipes,
+    });
+
+    if (proposal.action === 'done') {
+      subTasks.forEach((s) => (s.status = 'completed'));
+      trace.push({ step: stepIdx, proposal, executed: false });
+      return {
+        status: 'completed',
+        goal: params.goal,
+        stepsExecuted: stepHistory.length,
+        subTasks,
+        trace,
+        failedTargets,
+        compiledRecipe: compileParameterizedRecipeFromTrace(params.goal, params.platform, trace),
+        summary: `Autonomously completed "${params.goal}" in ${stepHistory.length} verified step(s).`,
+      };
+    }
+
+    if (proposal.action === 'escalate') {
+      trace.push({
+        step: stepIdx,
+        proposal,
+        executed: false,
+        pauseReason: proposal.safetyReason || proposal.reasoning,
+      });
+      return {
+        status: proposal.blockedBySafety ? 'paused_for_approval' : 'escalated',
+        goal: params.goal,
+        stepsExecuted: stepHistory.length,
+        subTasks,
+        trace,
+        failedTargets,
+        summary: `Escalated at step ${stepIdx}: ${proposal.reasoning}`,
+      };
+    }
+
+    const canAutoRun =
+      !proposal.blockedBySafety &&
+      proposal.riskLevel !== 'high' &&
+      (proposal.riskLevel === 'low' || Boolean(params.allowMediumAutoApprove));
+
+    if (!canAutoRun) {
+      trace.push({
+        step: stepIdx,
+        proposal,
+        executed: false,
+        pauseReason: `${proposal.riskLevel.toUpperCase()} risk requires human approval: ${proposal.safetyReason}`,
+      });
+      return {
+        status: 'paused_for_approval',
+        goal: params.goal,
+        stepsExecuted: stepHistory.length,
+        subTasks,
+        trace,
+        failedTargets,
+        summary: `Paused at step ${stepIdx} for human approval (${proposal.riskLevel} risk: ${proposal.safetyReason}).`,
+      };
+    }
+
+    const execRes = await adapter.execute(proposal);
+    const afterObs = await adapter.observe();
+    const verification = await verifyComputerUseOutcome(configOrKey, {
+      goal: params.goal,
+      executedAction: proposal.action,
+      targetLabel: proposal.targetLabel,
+      expectedOutcome: proposal.expectedOutcome,
+      typedText: proposal.text,
+      beforeWindowTitle: beforeObs.windowTitle,
+      afterWindowTitle: afterObs.windowTitle,
+      beforeUiTree: beforeObs.uiTree,
+      afterUiTree: afterObs.uiTree,
+      screenDiffPct: execRes.screenDiffPct,
+      localDiffPct: execRes.localDiffPct,
+    });
+
+    lastScreenDiffPct = execRes.screenDiffPct;
+    lastLocalDiffPct = execRes.localDiffPct;
+
+    stepHistory.push({
+      action: proposal.action,
+      targetLabel: proposal.targetLabel,
+      x: proposal.x,
+      y: proposal.y,
+      text: proposal.text,
+      key: proposal.key,
+      modifiers: proposal.modifiers,
+      screenDiffPct: execRes.screenDiffPct,
+      localDiffPct: execRes.localDiffPct,
+      decision: 'auto_approved',
+      reasoning: proposal.reasoning,
+    });
+
+    trace.push({
+      step: stepIdx,
+      proposal,
+      executed: true,
+      screenDiffPct: execRes.screenDiffPct,
+      localDiffPct: execRes.localDiffPct,
+      verification,
+    });
+
+    if (verification.status === 'uac_or_error') {
+      return {
+        status: 'paused_uac_or_error',
+        goal: params.goal,
+        stepsExecuted: stepHistory.length,
+        subTasks,
+        trace,
+        failedTargets,
+        summary: `Paused at step ${stepIdx} due to error/UAC dialog: ${verification.summary}`,
+      };
+    }
+
+    if (verification.status === 'no_effect' && proposal.action !== 'click' && proposal.action !== 'double_click') {
+      failedTargets.push({
+        x: proposal.x,
+        y: proposal.y,
+        targetName: proposal.snappedElement || proposal.targetName,
+      });
+    }
+
+    if (verification.verified) {
+      const nextPending = subTasks.find((s) => s.status === 'pending');
+      if (nextPending) nextPending.status = 'completed';
+    }
+
+    // If deterministic UIA confirmed the primary single-goal target was achieved, mark complete
+    if (
+      verification.status === 'achieved' &&
+      proposal.action !== 'focus_window' &&
+      !proposal.providerUsed.startsWith('org-recipe:')
+    ) {
+      subTasks.forEach((s) => (s.status = 'completed'));
+      return {
+        status: 'completed',
+        goal: params.goal,
+        stepsExecuted: stepHistory.length,
+        subTasks,
+        trace,
+        failedTargets,
+        compiledRecipe: compileParameterizedRecipeFromTrace(params.goal, params.platform, trace),
+        summary: `Autonomously verified goal completion in ${stepHistory.length} step(s): ${verification.summary}`,
+      };
+    }
+  }
+
+  return {
+    status: 'max_steps_reached',
+    goal: params.goal,
+    stepsExecuted: stepHistory.length,
+    subTasks,
+    trace,
+    failedTargets,
+    compiledRecipe: compileParameterizedRecipeFromTrace(params.goal, params.platform, trace),
+    summary: `Reached maximum of ${maxSteps} autonomous steps.`,
+  };
+}
+
+export interface ComputerUseBenchmarkCase {
+  id: string;
+  capability: string;
+  passed: boolean;
+  detail: string;
+  latencyMs: number;
+}
+
+export interface ComputerUseBenchmarkReport {
+  version: '5.0';
+  totalScenarios: number;
+  passedScenarios: number;
+  scorePercent: number;
+  averageLatencyMs: number;
+  results: ComputerUseBenchmarkCase[];
+}
+
+/**
+ * 16-Scenario Computer-Use 5.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ */
+export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
+  const results: ComputerUseBenchmarkCase[] = [];
+
+  const runCase = async (id: string, capability: string, fn: () => Promise<string> | string) => {
+    const start = Date.now();
+    try {
+      const detail = await fn();
+      results.push({ id, capability, passed: true, detail, latencyMs: Date.now() - start });
+    } catch (err: any) {
+      results.push({
+        id,
+        capability,
+        passed: false,
+        detail: err?.message || String(err),
+        latencyMs: Date.now() - start,
+      });
+    }
+  };
+
+  const assert = (cond: boolean, msg: string) => {
+    if (!cond) throw new Error(msg);
+  };
+
+  await runCase('CU-01', 'Background Window Auto-Focus', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Disable Work Offline in Outlook',
+      platform: 'win32',
+      openWindows: [
+        { title: 'Google Chrome', processName: 'chrome', isForeground: true },
+        { title: 'Inbox - Microsoft Outlook', processName: 'OUTLOOK', isForeground: false },
+      ],
+    });
+    assert(p.action === 'focus_window' && p.windowTitle === 'Inbox - Microsoft Outlook', `Expected focus_window Outlook, got ${p.action}`);
+    return `Auto-focused background window "${p.windowTitle}" (conf=${p.confidence})`;
+  });
+
+  await runCase('CU-02', 'UIA Synonym Expansion & Disabled Control Skip', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Turn off WireGuard VPN',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Disconnect WireGuard', controlType: 'Button', x: 0.1, y: 0.1, width: 0.1, height: 0.04, isEnabled: false },
+        { name: 'WireGuard Status', controlType: 'Text', x: 0.2, y: 0.2, width: 0.2, height: 0.04, isEnabled: true },
+        { name: 'Disconnect WireGuard Tunnel', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true },
+      ],
+    });
+    assert(p.action === 'click' && Math.abs((p.x || 0) - 0.66) < 0.01, `Missed enabled Disconnect button: ${JSON.stringify(p)}`);
+    return `Skipped disabled button and grounded enabled control at (${p.x}, ${p.y})`;
+  });
+
+  await runCase('CU-03', 'Clear-Before-Type (replaceExisting) on Stale Input', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Type "mail.corp.io" into Server Name and press enter',
+      platform: 'win32',
+      uiTree: [{ name: 'Server Name', controlType: 'Edit', x: 0.3, y: 0.4, width: 0.3, height: 0.04, isEnabled: true, value: 'old.mail.local' }],
+    });
+    assert(p.action === 'type' && p.replaceExisting === true && p.pressEnter === true, 'Expected replaceExisting=true & pressEnter=true');
+    return `Auto-enabled Ctrl+A/Backspace clear-before-type for stale input "${p.text}"`;
+  });
+
+  await runCase('CU-04', 'Direct Native OS UIA Invoke (DPI/Overlay Immune)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click Apply Changes',
+      platform: 'win32',
+      preferNativeInvoke: true,
+      uiTree: [{ name: 'Apply Changes', controlType: 'Button', x: 0.8, y: 0.9, width: 0.1, height: 0.04, isEnabled: true }],
+    });
+    assert(p.action === 'ui_invoke' && p.targetName === 'Apply Changes', `Expected ui_invoke, got ${p.action}`);
+    return `Proposed direct OS InvokePattern for "${p.targetName}"`;
+  });
+
+  await runCase('CU-05', '3-Step Self-Healing Ladder (Click -> Double-Click -> Native UIA Invoke)', async () => {
+    const uiTree: UiTreeElement[] = [
+      { name: 'Corporate VPN', controlType: 'Button', x: 0.5, y: 0.5, width: 0.1, height: 0.05, isEnabled: true },
+    ];
+    const step2 = await proposeComputerUseStep(null, {
+      goal: 'Click Corporate VPN',
+      platform: 'win32',
+      uiTree,
+      stepHistory: [{ action: 'click', x: 0.55, y: 0.525, screenDiffPct: 0.1, localDiffPct: 0.2 }],
+    });
+    assert(step2.action === 'double_click', `Expected double_click recovery, got ${step2.action}`);
+    const step3 = await proposeComputerUseStep(null, {
+      goal: 'Click Corporate VPN',
+      platform: 'win32',
+      uiTree,
+      stepHistory: [
+        { action: 'click', x: 0.55, y: 0.525, screenDiffPct: 0.1, localDiffPct: 0.2 },
+        { action: 'double_click', x: 0.55, y: 0.525, screenDiffPct: 0.1, localDiffPct: 0.2 },
+      ],
+    });
+    assert(step3.action === 'ui_invoke', `Expected ui_invoke fallback on step 3, got ${step3.action}`);
+    return 'Verified click -> double_click -> direct ui_invoke escalation ladder';
+  });
+
+  await runCase('CU-06', 'Native OS OCR Grounding (Citrix / RDP / Zero-UIA Canvas)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click Reconnect Session',
+      platform: 'win32',
+      uiTree: [],
+      ocrBlocks: [
+        { text: 'Citrix Workspace', x: 0.05, y: 0.05, width: 0.2, height: 0.04 },
+        { text: 'Reconnect Session', x: 0.4, y: 0.6, width: 0.18, height: 0.04 },
+      ],
+    });
+    assert(p.providerUsed === 'os-ocr-tree' && p.action === 'click' && Math.abs((p.x || 0) - 0.49) < 0.01, `OCR grounding failed: ${JSON.stringify(p)}`);
+    return `Grounded zero-UIA screen via native OCR at (${p.x}, ${p.y})`;
+  });
+
+  await runCase('CU-07', 'Set-of-Mark (SoM) Element ID Resolution', () => {
+    const indexed = indexUiTreeForSoM([
+      { name: 'Disabled OK', controlType: 'Button', x: 0.1, y: 0.1, width: 0.08, height: 0.04, isEnabled: false },
+      { name: 'Save Profile', controlType: 'Button', x: 0.7, y: 0.8, width: 0.1, height: 0.04, isEnabled: true },
+    ]);
+    assert(resolveSoMElementId(indexed, 1) === null, 'Must reject disabled SoM element');
+    const resolved = resolveSoMElementId(indexed, 2);
+    assert(resolved?.name === 'Save Profile' && Math.abs(resolved.cx - 0.75) < 0.005, 'SoM resolution mismatch');
+    return `Resolved SoM [#2] "${resolved.name}" -> (${resolved.cx}, ${resolved.cy})`;
+  });
+
+  await runCase('CU-08', 'Magnetic UIA Snap for Noisy Vision Coordinates', () => {
+    const indexed = indexUiTreeForSoM([
+      { name: 'Refresh', controlType: 'Button', x: 0.4, y: 0.5, width: 0.08, height: 0.04, isEnabled: true },
+    ]);
+    const snapped = snapToNearestUiElement(indexed, 0.452, 0.528);
+    assert(snapped?.name === 'Refresh' && Math.abs(snapped.cx - 0.44) < 0.005, 'Magnetic snap failed');
+    return `Snapped noisy (0.452, 0.528) -> exact center (${snapped.cx}, ${snapped.cy})`;
+  });
+
+  await runCase('CU-09', 'Parameterized Organization Recipe Substitution ({{host}})', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Configure proxy server to "proxy-eu.acme.com" now',
+      platform: 'win32',
+      savedRecipes: [
+        {
+          id: 'RCP-PROXY',
+          name: 'Configure Corporate Proxy',
+          goalPattern: 'configure proxy server',
+          platform: 'win32',
+          steps: [{ type: 'type', label: 'Proxy Address', x: 0.45, y: 0.35, text: '{{host}}' }],
+        },
+      ],
+    });
+    assert(p.providerUsed === 'org-recipe:RCP-PROXY' && p.text === 'proxy-eu.acme.com', `Template substitution failed: ${p.text}`);
+    return `Substituted {{host}} -> "${p.text}" from goal into saved recipe`;
+  });
+
+  await runCase('CU-10', 'Atomic Deep OS Control Panel Batch (Windows & macOS)', () => {
+    const winBatch = planBuiltinDeepOsBatch('Open Network Adapters to inspect ethernet', 'win32', []);
+    const macBatch = planBuiltinDeepOsBatch('Open Sound Panel to fix audio', 'darwin', []);
+    assert(winBatch?.action === 'batch' && winBatch.chainedActions?.[2]?.text === 'ncpa.cpl', 'Windows batch failed');
+    assert(macBatch?.action === 'batch' && macBatch.chainedActions?.[2]?.text === 'Sound', 'macOS batch failed');
+    return 'Generated atomic 3-step OS batches for Windows (ncpa.cpl) & macOS (Sound)';
+  });
+
+  await runCase('CU-11', 'Safety Policy Hard-Blocks Destructive Payloads (Single & Inside Batch)', () => {
+    const single = assessComputerUseRisk({ action: 'type', text: 'rm -rf /', reasoning: 'wipe', confidence: 0.9, providerUsed: 'test' });
+    const batched = assessComputerUseRisk({
+      action: 'batch',
+      chainedActions: [{ type: 'hotkey', keys: ['meta', 'r'] }, { type: 'type', text: 'powershell -enc AAAA' }],
+      reasoning: 'encoded shell',
+      confidence: 0.9,
+      providerUsed: 'test',
+    });
+    assert(single.blockedBySafety === true && batched.blockedBySafety === true, 'Failed to block destructive payload');
+    return 'Blocked destructive single command & encoded PowerShell hidden inside batch';
+  });
+
+  await runCase('CU-12', 'High-Risk Gating on Credentials, UAC & Dangerous Shortcuts', () => {
+    const uac = assessComputerUseRisk({ action: 'click', targetLabel: 'Run as Administrator UAC Yes', reasoning: 'elevate', confidence: 0.95, providerUsed: 'test' });
+    const altF4 = assessComputerUseRisk({ action: 'hotkey', modifiers: ['alt'], key: 'F4', reasoning: 'close', confidence: 0.95, providerUsed: 'test' });
+    assert(uac.riskLevel === 'high' && !uac.autoApproveEligible && altF4.riskLevel === 'high' && !altF4.autoApproveEligible, 'Failed high-risk gating');
+    return 'Enforced mandatory human confirmation on UAC elevation and Alt+F4';
+  });
+
+  await runCase('CU-13', 'Localized ROI Diff Anti-False-Stuck Detection', () => {
+    const res = detectStuckTrajectory([
+      { action: 'click', x: 0.25, y: 0.35, screenDiffPct: 0.2, localDiffPct: 14.2 },
+      { action: 'click', x: 0.252, y: 0.351, screenDiffPct: 0.3, localDiffPct: 11.8 },
+    ]);
+    assert(!res.isStuck, 'Small checkbox ROI delta should not trigger false stuck alert');
+    return 'Correctly recognized 14.2% local ROI change despite 0.2% global delta';
+  });
+
+  await runCase('CU-14', 'Post-Action UIA Verification (Toggle Achieved & UAC/Error Detection)', async () => {
+    const ok = await verifyComputerUseOutcome(null, {
+      goal: 'Enable Bluetooth',
+      executedAction: 'ui_toggle',
+      targetLabel: 'Bluetooth',
+      beforeUiTree: [{ name: 'Bluetooth', controlType: 'ToggleSwitch', x: 0.5, y: 0.4, width: 0.1, height: 0.04, value: 'Off' }],
+      afterUiTree: [{ name: 'Bluetooth', controlType: 'ToggleSwitch', x: 0.5, y: 0.4, width: 0.1, height: 0.04, value: 'On' }],
+    });
+    const err = await verifyComputerUseOutcome(null, {
+      goal: 'Stop Service',
+      executedAction: 'click',
+      beforeUiTree: [{ name: 'Stop', controlType: 'Button', x: 0.5, y: 0.4, width: 0.1, height: 0.04 }],
+      afterUiTree: [
+        { name: 'Stop', controlType: 'Button', x: 0.5, y: 0.4, width: 0.1, height: 0.04 },
+        { name: 'User Account Control - Permission Denied', controlType: 'Text', x: 0.3, y: 0.3, width: 0.4, height: 0.05 },
+      ],
+    });
+    assert(ok.status === 'achieved' && err.status === 'uac_or_error', 'Post-action verification mismatch');
+    return 'Verified achieved toggle state flip and caught UAC/Permission Denied dialog';
+  });
+
+  await runCase('CU-15', 'Closed-Loop Autonomous Multi-Step Episode + Auto-Recipe Compilation', async () => {
+    let stage = 0;
+    const ep = await runAutonomousComputerUseEpisode(
+      null,
+      { goal: 'Turn off WireGuard VPN', platform: 'win32', maxSteps: 5, allowMediumAutoApprove: true },
+      {
+        observe: async () =>
+          stage === 0
+            ? {
+                windowTitle: 'Google Chrome',
+                openWindows: [
+                  { title: 'Google Chrome', processName: 'chrome', isForeground: true },
+                  { title: 'WireGuard', processName: 'wireguard', isForeground: false },
+                ],
+                uiTree: [],
+                ocrBlocks: [],
+              }
+            : stage === 1
+            ? {
+                windowTitle: 'WireGuard',
+                openWindows: [{ title: 'WireGuard', processName: 'wireguard', isForeground: true }],
+                uiTree: [{ name: 'Disconnect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+                ocrBlocks: [],
+              }
+            : {
+                windowTitle: 'WireGuard',
+                openWindows: [{ title: 'WireGuard', processName: 'wireguard', isForeground: true }],
+                uiTree: [{ name: 'Connect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+                ocrBlocks: [],
+              },
+        execute: async () => {
+          stage += 1;
+          return { ok: true, screenDiffPct: 14.0, localDiffPct: 28.0 };
+        },
+      }
+    );
+    assert(ep.status === 'completed' && ep.stepsExecuted === 2 && Boolean(ep.compiledRecipe), `Autonomous episode failed: ${ep.status}`);
+    return `Completed 2-step Focus -> Disconnect episode and auto-compiled recipe "${ep.compiledRecipe?.name}"`;
+  });
+
+  await runCase('CU-16', 'PII Scrubbing Before External Vision LLM Prompts', () => {
+    const cleaned = scrubPII('Configure mail for jane.doe@corp.com on 10.0.4.22 SSN 123-45-6789');
+    assert(!cleaned.includes('jane.doe@corp.com') && !cleaned.includes('10.0.4.22') && !cleaned.includes('123-45-6789'), 'PII leak detected');
+    return 'Redacted email, private IP, and SSN before LLM serialization';
+  });
+
+  const passedScenarios = results.filter((r) => r.passed).length;
+  const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
+
+  return {
+    version: '5.0',
+    totalScenarios: results.length,
+    passedScenarios,
+    scorePercent: Math.round((passedScenarios / results.length) * 100),
+    averageLatencyMs: avgMs,
+    results,
+  };
+}

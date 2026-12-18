@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showClickPreview: (payload: { x: number; y: number; label?: string }) =>
     ipcRenderer.invoke('show-click-preview', payload),
   getUiTree: () => ipcRenderer.invoke('get-ui-tree'),
+  getScreenOcr: () => ipcRenderer.invoke('get-screen-ocr'),
 
   // AI Operations
   aiChat: (message: string, history: any[], screenshot?: string) =>

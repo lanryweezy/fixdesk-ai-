@@ -160,7 +160,7 @@ async function main() {
     const uiaJson = JSON.parse(uiaRaw || '{"ok":false,"elements":[]}');
     check(uiaJson.ok === true && Array.isArray(uiaJson.elements), `Rust fixdesk-input --ui-tree live OS Accessibility probe (${uiaJson.elements.length} live desktop elements)`);
 
-    const all11Actions = [
+    const all15Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
@@ -172,13 +172,25 @@ async function main() {
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
       { type: 'wait', durationMs: 300 },
       { type: 'batch', actions: [{ type: 'hotkey', keys: ['meta', 'r'] }, { type: 'wait', durationMs: 250 }, { type: 'type', text: 'ncpa.cpl', pressEnter: true }] },
+      { type: 'focus_window', windowTitle: 'Microsoft Outlook' },
+      { type: 'ui_invoke', targetName: 'Disconnect', controlType: 'Button' },
+      { type: 'ui_toggle', targetName: 'Work Offline', controlType: 'ToggleSwitch' },
+      { type: 'ui_set_value', targetName: 'Server Name', text: 'vpn.acme.com' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all11Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all15Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 11 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 11 input primitives (incl. batch, replaceExisting, drag, multi-monitor displayBounds)');
+    check(daemonLines.length === 15 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 15 input primitives (incl. focus_window, ui_invoke, ui_toggle, ui_set_value, batch, replaceExisting)');
+
+    const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
+    const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
+    check(winJson.ok === true && Array.isArray(winJson.windows), `Rust fixdesk-input --windows live OS window enumerator (${winJson.windows.length} windows)`);
+
+    const ocrRaw = spawnSync(inputExe, ['--ocr'], { encoding: 'utf8', timeout: 12000 }).stdout.trim();
+    const ocrJson = JSON.parse(ocrRaw || '{"ok":false,"blocks":[]}');
+    check(ocrJson.ok === true && Array.isArray(ocrJson.blocks), `Rust fixdesk-input --ocr native WinRT OCR probe (${ocrJson.blocks.length} blocks)`);
 
     // 7. Computer-Use 3.0: UIA Click + Auto-Type + Safety Block + Zoom Refine + Goal Plan + Recipe Replay
     const cuClick = await fetch(`${base}/api/ai/computer-use-step`, {
@@ -233,6 +245,35 @@ async function main() {
     }).then((r) => r.json());
     check(cuVerify.verified === true && cuVerify.status === 'achieved' && cuVerify.verifiedBy === 'uia-diff', `Computer-Use 4.0 Post-Action UIA Verifier (${cuVerify.status} via ${cuVerify.verifiedBy})`);
 
+    const cuBench = await fetch(`${base}/api/ai/computer-use-benchmark`, {
+      method: 'POST',
+      headers: adminH,
+    }).then((r) => r.json());
+    check(
+      cuBench.totalScenarios === 16 && cuBench.passedScenarios === 16 && cuBench.scorePercent === 100,
+      `Computer-Use 5.0 16-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+    );
+
+    const cuOcrStep = await fetch(`${base}/api/ai/computer-use-step`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        goal: 'Click Reconnect Citrix',
+        platform: 'win32',
+        uiTree: [],
+        ocrBlocks: [{ text: 'Reconnect Citrix', x: 0.4, y: 0.6, width: 0.16, height: 0.04 }],
+      }),
+    }).then((r) => r.json());
+    check(cuOcrStep.providerUsed === 'os-ocr-tree' && cuOcrStep.action === 'click', `Computer-Use 5.0 Native OS OCR Grounding (${cuOcrStep.x}, ${cuOcrStep.y})`);
+
+    const dlManifest = await fetch(`${base}/api/downloads/manifest`).then((r) => r.json());
+    const readyDls = (dlManifest.items || []).filter((i) => i.available);
+    const nbResp = await fetch(`${base}/api/downloads/colab-gpu-notebook`);
+    check(
+      readyDls.length >= 4 && nbResp.status === 200,
+      `Live Rust Download Center (${readyDls.length}/${dlManifest.items?.length} binaries/scripts ready, Colab GPU notebook HTTP ${nbResp.status})`
+    );
+
     const cuDecomp = await fetch(`${base}/api/ai/computer-use-decompose`, {
       method: 'POST',
       headers: adminH,
@@ -277,6 +318,10 @@ async function main() {
     });
     const cuHist = await fetch(`${base}/api/computer-use/history`, { headers: adminH }).then((r) => r.json());
     check(cuHist.some((h) => h.id === cuClick.stepId && h.screenDiffPct === 18.4), 'Computer-Use Persistent Audit Trail & Screen Diff Recording');
+
+    const dsResp = await fetch(`${base}/api/ai/computer-use-export-dataset`, { headers: adminH });
+    const dsText = await dsResp.text();
+    check(dsResp.status === 200 && dsText.includes('"messages"'), 'Computer-Use 5.0 Colab QLoRA JSONL Dataset Exporter');
 
     // 8. Live Rust fixdesk-agent.exe Enrollment + Heartbeat + Patch Engine + Unattended Policy
     const agentExe = path.join(root, 'sidecars/fixdesk-agent/target/release', process.platform === 'win32' ? 'fixdesk-agent.exe' : 'fixdesk-agent');

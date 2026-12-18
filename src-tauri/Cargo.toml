@@ -1,0 +1,18 @@
+[package]
+name = "fixdesk-desktop"
+version = "0.3.0"
+description = "FixDesk AI Native Rust Desktop App (Tauri v2)"
+authors = ["FixDesk Engineering"]
+edition = "2021"
+
+[lib]
+name = "fixdesk_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

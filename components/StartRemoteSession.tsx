@@ -4,6 +4,7 @@ import { useToast } from '../services/ToastContext';
 import { SpinnerIcon } from './icons/Icons';
 import { Card } from './common/Card';
 import { getActiveApiClient } from '../services/apiClientRef';
+import { desktopBridge } from '../services/desktopBridge';
 import {
   applyAdaptiveBitrate,
   ChunkedFileReceiver,
@@ -258,9 +259,10 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
             }
 
             if (command.channel === 'request-ui-tree') {
-              const tree = (await window.electronAPI?.getUiTree?.().catch(() => null)) || {
+              const tree = (await desktopBridge.getUiTree().catch(() => null)) || {
                 ok: false,
                 windowTitle: '',
+                openWindows: [],
                 elements: [],
               };
               peerRef.current?.send(
@@ -269,7 +271,25 @@ export const StartRemoteSession: React.FC<StartRemoteSessionProps> = ({ ticketId
                   payload: {
                     requestId: command.payload?.requestId,
                     windowTitle: tree.windowTitle || '',
+                    openWindows: tree.openWindows || [],
                     elements: tree.elements || [],
+                  },
+                })
+              );
+              return;
+            }
+
+            if (command.channel === 'request-screen-ocr') {
+              const ocrRes = (await desktopBridge.getScreenOcr().catch(() => null)) || {
+                ok: false,
+                blocks: [],
+              };
+              peerRef.current?.send(
+                JSON.stringify({
+                  channel: 'screen-ocr-response',
+                  payload: {
+                    requestId: command.payload?.requestId,
+                    blocks: ocrRes.blocks || [],
                   },
                 })
               );

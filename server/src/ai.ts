@@ -12,6 +12,7 @@ export type AiProviderType =
   | 'anthropic'
   | 'gemini'
   | 'ollama'
+  | 'colab_gpu'
   | 'openai_compatible';
 
 export interface AiProviderConfig {
@@ -27,6 +28,7 @@ export const DEFAULT_MODELS: Record<AiProviderType, string> = {
   anthropic: 'claude-3-5-haiku-latest',
   gemini: 'gemini-2.5-flash',
   ollama: 'llama3.2',
+  colab_gpu: 'ByteDance-Seed/UI-TARS-1.5-7B',
   openai_compatible: 'gpt-4o-mini',
 };
 
@@ -67,6 +69,7 @@ export function resolveProviderConfig(orgRow?: {
     'anthropic',
     'gemini',
     'ollama',
+    'colab_gpu',
     'openai_compatible',
   ];
 
@@ -128,7 +131,7 @@ export function normalizeAiConfig(input: AiProviderConfig | string | null | unde
 export function isExternalProviderReady(config: AiProviderConfig): boolean {
   if (config.provider === 'builtin') return false;
   if (config.provider === 'ollama') return Boolean(config.baseUrl || DEFAULT_BASE_URLS.ollama);
-  if (config.provider === 'openai_compatible') return Boolean(config.baseUrl);
+  if (config.provider === 'colab_gpu' || config.provider === 'openai_compatible') return Boolean(config.baseUrl);
   return Boolean(config.apiKey);
 }
 

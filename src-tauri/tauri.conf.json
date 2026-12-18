@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FixDesk AI",
+  "version": "0.3.0",
+  "identifier": "ai.fixdesk.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:3000",
+    "beforeBuildCommand": "npm run build:web",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "FixDesk AI — Autonomous IT Support & Remote Desktop",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "dmg", "deb"],
+    "shortDescription": "FixDesk AI Autonomous IT Support & Native Rust Remote Desktop",
+    "longDescription": "Lightweight native Rust desktop app for FixDesk AI with OS UI Automation, native OCR, WebRTC remote control, and endpoint remediation."
+  }
+}

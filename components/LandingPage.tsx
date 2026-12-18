@@ -125,6 +125,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#deploy" className="hover:text-[#111113] transition-colors">
               Deployment
             </a>
+            <a href="#downloads" className="hover:text-[#111113] transition-colors">
+              Download
+            </a>
           </nav>
 
           <div className="flex items-center gap-3">
@@ -749,6 +752,90 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Direct Rust Desktop & Agent Download Center */}
+      <section id="downloads" className="border-b border-[#E6E5E0] bg-white">
+        <div className="max-w-6xl mx-auto px-6 py-20 space-y-8">
+          <div className="max-w-2xl">
+            <div className="font-mono text-xs uppercase tracking-wider text-[#71717A]">
+              Native Rust Downloads (Zero Electron Bloat)
+            </div>
+            <h2 className="text-3xl font-semibold tracking-tight text-[#09090B] mt-2">
+              Download the Rust Desktop App, Endpoint Agent, and Colab GPU Server
+            </h2>
+            <p className="text-sm text-[#52525B] mt-2 leading-relaxed">
+              Served directly from your FixDesk server. Deploy lightweight Rust binaries across employee workstations or launch a $0/mo Google Colab GPU vision grounder for Computer-Use 5.0.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              {
+                id: 'fixdesk-agent-win64',
+                badge: 'RUST AGENT',
+                title: 'FixDesk Endpoint Agent (.exe)',
+                desc: 'Native Rust Windows background service for live telemetry, patch management, PTY terminal, and allowlisted OS playbooks.',
+                cta: 'Download fixdesk-agent.exe',
+              },
+              {
+                id: 'fixdesk-input-win64',
+                badge: 'COMPUTER-USE 5.0',
+                title: 'Rust UIA + OCR Input Engine (.exe)',
+                desc: '15 native OS input primitives, Windows UI Automation InvokePattern, WinRT OCR, window switcher, and atomic batches.',
+                cta: 'Download fixdesk-input.exe',
+              },
+              {
+                id: 'install-windows-ps1',
+                badge: 'FLEET DEPLOY',
+                title: 'Windows Silent Installer (.ps1)',
+                desc: 'Zero-touch Intune / GPO PowerShell script that installs and enrolls endpoints silently in one command.',
+                cta: 'Download install-windows.ps1',
+              },
+              {
+                id: 'install-macos-sh',
+                badge: 'MACOS / JAMF',
+                title: 'macOS Fleet Installer (.sh)',
+                desc: 'Automated LaunchDaemon enrollment script for MacBooks managed by Jamf, Kandji, or Mosyle.',
+                cta: 'Download install-macos.sh',
+              },
+              {
+                id: 'fixdesk-desktop-tauri',
+                badge: 'RUST TAURI v2',
+                title: 'FixDesk Desktop App (Tauri v2)',
+                desc: 'Native ~10 MB Rust + WebView2 desktop shell replacing Electron. Run "npm run tauri:build" to package your signed installer.',
+                cta: 'Download Desktop Installer',
+              },
+              {
+                id: 'colab-gpu-notebook',
+                badge: 'FREE COLAB GPU',
+                title: 'Colab GPU Vision Notebook (.ipynb)',
+                desc: 'Run 4-bit UI-TARS-1.5-7B or Qwen2.5-VL-7B on a free/Pro Google Colab GPU over a Cloudflare Tunnel for $0/mo API fees.',
+                cta: 'Download Colab Notebook',
+              },
+            ].map((dl) => (
+              <div
+                key={dl.id}
+                className="p-5 rounded-lg border border-[#E6E5E0] bg-[#FAF9F7] flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                    {dl.badge}
+                  </div>
+                  <h3 className="text-sm font-semibold text-[#111113]">{dl.title}</h3>
+                  <p className="text-xs text-[#52525B] leading-relaxed">{dl.desc}</p>
+                </div>
+                <a
+                  href={`/api/downloads/${dl.id}`}
+                  download
+                  className="inline-flex items-center justify-center px-3.5 py-2 text-xs font-medium rounded-md bg-[#111113] text-white hover:bg-[#27272A] transition-colors"
+                >
+                  {dl.cta}
+                </a>
+              </div>
+            ))}
           </div>
         </div>
       </section>

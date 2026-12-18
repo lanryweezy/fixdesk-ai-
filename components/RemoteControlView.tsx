@@ -33,6 +33,10 @@ interface PendingComputerUseProposal {
   action:
     | 'run_playbook'
     | 'batch'
+    | 'focus_window'
+    | 'ui_invoke'
+    | 'ui_toggle'
+    | 'ui_set_value'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -78,6 +82,13 @@ interface PendingComputerUseProposal {
   elementId?: number;
   snappedElement?: string;
   windowTitle?: string;
+  targetName?: string;
+  controlType?: string;
+  nativeInvokeSpec?: {
+    mode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value';
+    targetName: string;
+    controlType?: string;
+  };
   recoveryStrategy?: string;
   scrollDeltaY?: number;
   scrollDeltaX?: number;
@@ -274,6 +285,18 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   const [lastLocalDiffPct, setLastLocalDiffPct] = useState<number | undefined>(undefined);
   const [liveUiTree, setLiveUiTree] = useState<RemoteUiTreeElement[]>([]);
   const [liveWindowTitle, setLiveWindowTitle] = useState<string>('');
+  const [liveOpenWindows, setLiveOpenWindows] = useState<Array<{ title: string; processName: string; isForeground?: boolean }>>([]);
+  const [liveOcrBlocks, setLiveOcrBlocks] = useState<Array<{ text: string; x: number; y: number; width: number; height: number }>>([]);
+  const [preferNativeInvoke, setPreferNativeInvoke] = useState(false);
+  const [failedTargets, setFailedTargets] = useState<Array<{ x?: number; y?: number; targetName?: string }>>([]);
+  const [cuBenchmark, setCuBenchmark] = useState<{
+    scorePercent: number;
+    passedScenarios: number;
+    totalScenarios: number;
+    averageLatencyMs: number;
+    results: Array<{ id: string; capability: string; passed: boolean; detail: string }>;
+  } | null>(null);
+  const [isRunningCuBenchmark, setIsRunningCuBenchmark] = useState(false);
   const [showUiXray, setShowUiXray] = useState(false);
   const [pendingProposal, setPendingProposal] = useState<PendingComputerUseProposal | null>(null);
   const [isDraggingReticle, setIsDraggingReticle] = useState(false);
@@ -285,7 +308,16 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
   >([]);
   const [isDecomposing, setIsDecomposing] = useState(false);
   const [savedRecipes, setSavedRecipes] = useState<Array<{ id: string; name: string; goalPattern: string; steps: any[] }>>([]);
-  const uiTreeResolverRef = useRef<((res: { windowTitle: string; elements: RemoteUiTreeElement[] }) => void) | null>(null);
+  const uiTreeResolverRef = useRef<
+    ((res: {
+      windowTitle: string;
+      openWindows: Array<{ title: string; processName: string; isForeground?: boolean }>;
+      elements: RemoteUiTreeElement[];
+    }) => void) | null
+  >(null);
+  const ocrResolverRef = useRef<
+    ((blocks: Array<{ text: string; x: number; y: number; width: number; height: number }>) => void) | null
+  >(null);
 
   const peerRef = useRef<Peer.Instance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -459,12 +491,23 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               id: typeof el.id === 'number' ? el.id : idx + 1,
             }));
             const windowTitle = typeof msg.payload.windowTitle === 'string' ? msg.payload.windowTitle : '';
+            const openWindows = Array.isArray(msg.payload.openWindows) ? msg.payload.openWindows : [];
             setLiveUiTree(elements);
             setLiveWindowTitle(windowTitle);
+            if (openWindows.length > 0) setLiveOpenWindows(openWindows);
             if (uiTreeResolverRef.current) {
               const fn = uiTreeResolverRef.current;
               uiTreeResolverRef.current = null;
-              fn({ windowTitle, elements });
+              fn({ windowTitle, openWindows, elements });
+            }
+            return;
+          }
+          if (msg.channel === 'screen-ocr-response' && Array.isArray(msg.payload?.blocks)) {
+            setLiveOcrBlocks(msg.payload.blocks);
+            if (ocrResolverRef.current) {
+              const fn = ocrResolverRef.current;
+              ocrResolverRef.current = null;
+              fn(msg.payload.blocks);
             }
             return;
           }
@@ -861,23 +904,41 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
 
   const probeRemoteUiTree = useCallback(async (): Promise<{
     windowTitle: string;
+    openWindows: Array<{ title: string; processName: string; isForeground?: boolean }>;
     elements: RemoteUiTreeElement[];
   }> => {
     if (!peerRef.current || !isConnected) {
-      return { windowTitle: liveWindowTitle, elements: liveUiTree };
+      return { windowTitle: liveWindowTitle, openWindows: liveOpenWindows, elements: liveUiTree };
     }
     return new Promise((resolve) => {
       const t = window.setTimeout(() => {
         uiTreeResolverRef.current = null;
-        resolve({ windowTitle: '', elements: [] });
-      }, 1400);
+        resolve({ windowTitle: '', openWindows: [], elements: [] });
+      }, 1500);
       uiTreeResolverRef.current = (res) => {
         window.clearTimeout(t);
         resolve(res);
       };
       sendCommand('request-ui-tree', { requestId: `UIA-${Date.now()}` });
     });
-  }, [isConnected, liveUiTree, liveWindowTitle, sendCommand]);
+  }, [isConnected, liveOpenWindows, liveUiTree, liveWindowTitle, sendCommand]);
+
+  const probeRemoteScreenOcr = useCallback(async (): Promise<
+    Array<{ text: string; x: number; y: number; width: number; height: number }>
+  > => {
+    if (!peerRef.current || !isConnected) return liveOcrBlocks;
+    return new Promise((resolve) => {
+      const t = window.setTimeout(() => {
+        ocrResolverRef.current = null;
+        resolve([]);
+      }, 2800);
+      ocrResolverRef.current = (blocks) => {
+        window.clearTimeout(t);
+        resolve(blocks);
+      };
+      sendCommand('request-screen-ocr', { requestId: `OCR-${Date.now()}` });
+    });
+  }, [isConnected, liveOcrBlocks, sendCommand]);
 
   const captureGridAnnotatedFrame = useCallback((uiTreeForSom?: RemoteUiTreeElement[]): string | undefined => {
     const video = videoRef.current;
@@ -1000,10 +1061,16 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
       setIsPlanningStep(true);
       setPendingProposal(null);
       try {
-        // Computer-Use 4.0: Probe live remote OS Accessibility / UIA tree FIRST so we can render Set-of-Mark tags
+        // Computer-Use 5.0: Probe live OS Accessibility + openWindows; fall back to native OS OCR when UIA is empty (Citrix/RDP/Canvas)
         const probe = await probeRemoteUiTree();
         const uiTree = probe.elements.length > 0 ? probe.elements : undefined;
+        const openWindows = probe.openWindows.length > 0 ? probe.openWindows : undefined;
         const windowTitle = probe.windowTitle || undefined;
+        let ocrBlocks = liveOcrBlocks.length > 0 ? liveOcrBlocks : undefined;
+        if (!uiTree && peerRef.current && isConnected) {
+          const freshOcr = await probeRemoteScreenOcr();
+          if (freshOcr.length > 0) ocrBlocks = freshOcr;
+        }
         const screenshotBase64 = captureGridAnnotatedFrame(uiTree);
         const history = overrideLog || copilotLog;
         const vid = videoRef.current;
@@ -1033,6 +1100,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               ? { width: vid.videoWidth, height: vid.videoHeight }
               : undefined,
           uiTree,
+          ocrBlocks,
+          openWindows,
+          failedTargets: failedTargets.length > 0 ? failedTargets : undefined,
+          preferNativeInvoke,
           windowTitle,
           sessionId: copilotSessionId,
           ticketId,
@@ -1188,7 +1259,35 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
         sendCommand('click-preview', { x: p.x, y: p.y, label: p.targetLabel });
         await new Promise((r) => setTimeout(r, 550));
       }
-      if (p.action === 'batch' && Array.isArray(p.chainedActions) && p.chainedActions.length > 0) {
+      if (p.action === 'focus_window' && (p.windowTitle || p.targetName)) {
+        sendCommand('robot-input-action', {
+          type: 'focus_window',
+          windowTitle: p.windowTitle || p.targetName,
+        });
+        summary = `FOCUS_WINDOW "${p.windowTitle || p.targetName}"`;
+      } else if (p.action === 'ui_invoke' && (p.targetName || p.snappedElement)) {
+        sendCommand('robot-input-action', {
+          type: 'ui_invoke',
+          targetName: p.targetName || p.snappedElement,
+          controlType: p.controlType,
+        });
+        summary = `UI_INVOKE "${p.targetName || p.snappedElement}"`;
+      } else if (p.action === 'ui_toggle' && (p.targetName || p.snappedElement)) {
+        sendCommand('robot-input-action', {
+          type: 'ui_toggle',
+          targetName: p.targetName || p.snappedElement,
+          controlType: p.controlType,
+        });
+        summary = `UI_TOGGLE "${p.targetName || p.snappedElement}"`;
+      } else if (p.action === 'ui_set_value' && (p.targetName || p.snappedElement) && p.text) {
+        sendCommand('robot-input-action', {
+          type: 'ui_set_value',
+          targetName: p.targetName || p.snappedElement,
+          controlType: p.controlType,
+          text: p.text,
+        });
+        summary = `UI_SET_VALUE "${p.targetName || p.snappedElement}" = "${p.text.slice(0, 28)}"`;
+      } else if (p.action === 'batch' && Array.isArray(p.chainedActions) && p.chainedActions.length > 0) {
         sendCommand('robot-input-action', {
           type: 'batch',
           actions: p.chainedActions,
@@ -1323,6 +1422,12 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
             });
             verificationStatus = ver.status;
             verificationSummary = ver.summary;
+            if (ver.status === 'no_effect' && !['click', 'double_click'].includes(p.action)) {
+              setFailedTargets((prev) => [
+                ...prev.slice(-12),
+                { x: p.x, y: p.y, targetName: p.snappedElement || p.targetName },
+              ]);
+            }
           } catch {
             // Non-blocking verification fallback
           }
@@ -1796,18 +1901,27 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 </svg>
               )}
 
-              {/* Interactive UIA X-Ray Bounding Box Overlay (Computer-Use 4.0) */}
-              {showUiXray && liveUiTree.length > 0 && (
+              {/* Interactive UIA & OCR X-Ray Bounding Box Overlay (Computer-Use 5.0) */}
+              {showUiXray && (liveUiTree.length > 0 || liveOcrBlocks.length > 0) && (
                 <div className="absolute inset-0 pointer-events-none">
                   {liveUiTree.slice(0, 45).map((el, idx) => {
                     const disabled = el.isEnabled === false;
                     return (
                       <button
-                        key={`${el.id || idx}-${el.name}`}
+                        key={`uia-${el.id || idx}-${el.name}`}
                         type="button"
                         disabled={disabled}
                         onClick={(ev) => {
                           ev.stopPropagation();
+                          if (preferNativeInvoke && copilotPlatform === 'win32') {
+                            sendCommand('robot-input-action', {
+                              type: 'ui_invoke',
+                              targetName: el.name,
+                              controlType: el.controlType,
+                            });
+                            addToast(`Direct UIA Invoked [#${el.id || idx + 1}] ${el.name}`, 'success');
+                            return;
+                          }
                           const cx = Number(Math.max(0, Math.min(1, el.x + el.width / 2)).toFixed(4));
                           const cy = Number(Math.max(0, Math.min(1, el.y + el.height / 2)).toFixed(4));
                           sendCommand('click-preview', { x: cx, y: cy, label: el.name });
@@ -1839,6 +1953,35 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                       </button>
                     );
                   })}
+                  {liveUiTree.length === 0 &&
+                    liveOcrBlocks.slice(0, 45).map((blk, idx) => (
+                      <button
+                        key={`ocr-${idx}-${blk.text}`}
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          const cx = Number(Math.max(0, Math.min(1, blk.x + blk.width / 2)).toFixed(4));
+                          const cy = Number(Math.max(0, Math.min(1, blk.y + blk.height / 2)).toFixed(4));
+                          sendCommand('click-preview', { x: cx, y: cy, label: blk.text });
+                          setTimeout(() => {
+                            sendCommand('robot-input-action', { type: 'click', button: 'left', x: cx, y: cy });
+                          }, 300);
+                          addToast(`OCR X-Ray clicked "${blk.text}"`, 'success');
+                        }}
+                        style={{
+                          left: `${blk.x * 100}%`,
+                          top: `${blk.y * 100}%`,
+                          width: `${blk.width * 100}%`,
+                          height: `${blk.height * 100}%`,
+                        }}
+                        title={`OCR: ${blk.text} — Click to target`}
+                        className="pointer-events-auto absolute border border-amber-500/80 bg-amber-500/10 hover:bg-amber-500/25 cursor-pointer text-left"
+                      >
+                        <span className="absolute -top-3.5 left-0 px-1 text-[9px] font-mono leading-tight rounded-sm bg-amber-600 text-white">
+                          O{idx + 1}
+                        </span>
+                      </button>
+                    ))}
                 </div>
               )}
 
@@ -1869,10 +2012,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 4.0 Co-Pilot
+                    Computer-Use 5.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Set-of-Mark UIA grounding, atomic OS batches, auto 2.5x zoom, and post-action verification.
+                    Native UIA invoke, zero-dependency OCR, window switcher, atomic batches, and 16-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -1887,20 +2030,22 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 </select>
               </div>
 
-              {/* Live UIA X-Ray Controls & Active Window Telemetry */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono">
-                <div className="truncate text-[#52525B] dark:text-[#A1A1AA]" title={liveWindowTitle || 'Active remote window'}>
-                  {liveWindowTitle ? `Win: ${liveWindowTitle}` : 'UIA Probe'} ({liveUiTree.length} controls)
+              {/* Live UIA + OCR X-Ray Controls, Native UIA Mode & Active Window Switcher */}
+              <div className="space-y-1.5 px-2.5 py-2 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[10px] font-mono">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="truncate text-[#52525B] dark:text-[#A1A1AA]" title={liveWindowTitle || 'Active remote window'}>
+                    {liveWindowTitle ? `Win: ${liveWindowTitle}` : 'OS Grounding'} ({liveUiTree.length} UIA / {liveOcrBlocks.length} OCR)
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     onClick={async () => {
                       const res = await probeRemoteUiTree();
                       addToast(
                         res.elements.length > 0
-                          ? `Detected ${res.elements.length} OS UIA controls${res.windowTitle ? ` in "${res.windowTitle}"` : ''}`
-                          : 'No OS UIA elements returned (desktop Electron agent required)',
+                          ? `Detected ${res.elements.length} UIA controls & ${res.openWindows.length} windows`
+                          : 'No OS UIA elements returned (desktop agent required)',
                         'info'
                       );
                     }}
@@ -1911,11 +2056,24 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <button
                     type="button"
                     onClick={async () => {
+                      const blocks = await probeRemoteScreenOcr();
+                      addToast(
+                        blocks.length > 0
+                          ? `Detected ${blocks.length} native OCR text regions`
+                          : 'No OCR regions detected (desktop agent required)',
+                        'info'
+                      );
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5]"
+                  >
+                    Scan OCR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
                       const next = !showUiXray;
                       setShowUiXray(next);
-                      if (next && liveUiTree.length === 0) {
-                        await probeRemoteUiTree();
-                      }
+                      if (next && liveUiTree.length === 0) await probeRemoteUiTree();
                     }}
                     className={`px-1.5 py-0.5 rounded border ${
                       showUiXray
@@ -1925,7 +2083,89 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   >
                     X-Ray {showUiXray ? 'ON' : 'OFF'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreferNativeInvoke((v) => !v)}
+                    title="Invoke Windows UIA InvokePattern/ValuePattern directly (immune to DPI scaling and overlapping toasts)"
+                    className={`px-1.5 py-0.5 rounded border ${
+                      preferNativeInvoke
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5]'
+                    }`}
+                  >
+                    Native UIA {preferNativeInvoke ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRunningCuBenchmark || !apiClient}
+                    onClick={async () => {
+                      if (!apiClient) return;
+                      setIsRunningCuBenchmark(true);
+                      try {
+                        const report = await apiClient.runComputerUseBenchmark();
+                        setCuBenchmark(report);
+                        addToast(
+                          `Computer-Use 5.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
+                          report.scorePercent === 100 ? 'success' : 'info'
+                        );
+                      } catch (err) {
+                        addToast((err as Error).message, 'error');
+                      } finally {
+                        setIsRunningCuBenchmark(false);
+                      }
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
+                  >
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 5.0'}
+                  </button>
                 </div>
+
+                {liveOpenWindows.length > 0 && (
+                  <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] flex flex-wrap gap-1">
+                    {liveOpenWindows.slice(0, 6).map((w, idx) => (
+                      <button
+                        key={`${w.processName}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          sendCommand('robot-input-action', { type: 'focus_window', windowTitle: w.title });
+                          addToast(`Focused remote window: ${w.title}`, 'info');
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[9px] truncate max-w-[140px] border ${
+                          w.isForeground
+                            ? 'border-[#111113] dark:border-white bg-[#111113] dark:bg-white text-white dark:text-[#09090B]'
+                            : 'border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#52525B] dark:text-[#A1A1AA]'
+                        }`}
+                        title={`Bring "${w.title}" (${w.processName}) to foreground`}
+                      >
+                        {w.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {cuBenchmark && (
+                  <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        CU 5.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCuBenchmark(null)}
+                        className="text-[#71717A] underline"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <div className="max-h-24 overflow-y-auto space-y-0.5 text-[9px]">
+                      {cuBenchmark.results.map((r) => (
+                        <div key={r.id} className="truncate text-[#52525B] dark:text-[#A1A1AA]">
+                          [{r.passed ? 'PASS' : 'FAIL'}] {r.id}: {r.capability}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Execution Safety Mode Toggle */}

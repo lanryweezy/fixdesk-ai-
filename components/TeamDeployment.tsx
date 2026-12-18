@@ -51,6 +51,18 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
   const [simMessages, setSimMessages] = useState<
     Array<{ from: 'employee' | 'bot'; text: string; meta?: string }>
   >([]);
+  const [downloads, setDownloads] = useState<
+    Array<{
+      id: string;
+      name: string;
+      platform: string;
+      filename: string;
+      description: string;
+      available: boolean;
+      sizeBytes: number;
+      downloadUrl: string;
+    }>
+  >([]);
 
   const loadMembers = useCallback(async () => {
     try {
@@ -74,6 +86,12 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
           skype: Boolean(ch.skype),
           clickup: Boolean(ch.clickup),
         });
+      })
+      .catch(() => {});
+    fetch(`${apiClient.getBaseUrl()}/api/downloads/manifest`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.items)) setDownloads(data.items);
       })
       .catch(() => {});
   }, [loadMembers, apiClient]);
@@ -534,6 +552,64 @@ export const TeamDeployment: React.FC<TeamDeploymentProps> = ({
               <PaperAirplaneIcon className="w-4 h-4" />
             </button>
           </form>
+        </div>
+      </Card>
+
+      {/* Native Rust Desktop & Endpoint Download Center */}
+      <Card className="p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              Native Rust Desktop App (Tauri v2), Endpoint Agents &amp; Colab GPU
+            </div>
+            <h3 className="text-sm font-semibold text-[#111113] dark:text-[#F4F4F5] mt-0.5">
+              Direct Downloads From This FixDesk Server
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono text-[#71717A]">
+            Enrollment Token: {organization.enrollmentToken}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {downloads.map((item) => (
+            <div
+              key={item.id}
+              className="p-3.5 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#71717A]">
+                  <span>{item.platform}</span>
+                  <span>
+                    {item.available
+                      ? item.sizeBytes >= 1024 * 1024
+                        ? `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(item.sizeBytes / 1024))} KB`
+                      : 'Build via npm run tauri:build'}
+                  </span>
+                </div>
+                <div className="text-xs font-semibold text-[#111113] dark:text-[#F4F4F5]">
+                  {item.name}
+                </div>
+                <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                  {item.description}
+                </p>
+              </div>
+              {item.available ? (
+                <a
+                  href={`${apiClient.getBaseUrl()}${item.downloadUrl}`}
+                  download={item.filename}
+                  className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] hover:opacity-90"
+                >
+                  Download {item.filename}
+                </a>
+              ) : (
+                <code className="block px-2 py-1 text-[10px] font-mono rounded bg-[#0E0E11] text-[#E4E4E7]">
+                  npm run tauri:build
+                </code>
+              )}
+            </div>
+          ))}
         </div>
       </Card>
     </div>

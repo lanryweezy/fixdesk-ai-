@@ -91,6 +91,16 @@ const PROVIDER_META: Array<{
     defaultBaseUrl: 'http://localhost:11434/v1',
   },
   {
+    id: 'colab_gpu',
+    label: 'Colab GPU (UI-TARS / Qwen2.5-VL)',
+    subtitle: 'Free/Pro Google Colab T4/L4/A100 GPU running UI-TARS-1.5-7B or Qwen2.5-VL for $0/mo GUI grounding.',
+    defaultModel: 'ByteDance-Seed/UI-TARS-1.5-7B',
+    needsKey: false,
+    needsBaseUrl: true,
+    defaultBaseUrl: 'https://your-colab-tunnel.trycloudflare.com/v1',
+    keyPlaceholder: 'FIXDESK_COLAB_TOKEN (printed by notebook)',
+  },
+  {
     id: 'openai_compatible',
     label: 'Custom OpenAI API',
     subtitle: 'Groq, OpenRouter, DeepSeek, Together, vLLM, or Azure OpenAI.',
