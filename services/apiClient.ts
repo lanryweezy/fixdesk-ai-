@@ -694,6 +694,7 @@ export class FixDeskApiClient {
         | 'ui_toggle'
         | 'ui_set_value'
         | 'paste_text'
+        | 'wait_for_ui'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -765,7 +766,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '7.0';
+      version: '8.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;

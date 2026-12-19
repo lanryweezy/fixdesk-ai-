@@ -163,7 +163,7 @@ async function main() {
       `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
     );
 
-    const all16Actions = [
+    const all17Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
@@ -175,6 +175,7 @@ async function main() {
       { type: 'key', key: 'Enter' },
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
       { type: 'wait', durationMs: 300 },
+      { type: 'wait_for_ui', windowTitle: 'Device Manager', timeoutMs: 4000 },
       { type: 'batch', actions: [{ type: 'hotkey', keys: ['meta', 'r'] }, { type: 'wait', durationMs: 250 }, { type: 'type', text: 'ncpa.cpl', pressEnter: true }] },
       { type: 'focus_window', windowTitle: 'Microsoft Outlook' },
       { type: 'ui_invoke', targetName: 'Disconnect', controlType: 'Button' },
@@ -182,11 +183,11 @@ async function main() {
       { type: 'ui_set_value', targetName: 'Server Name', text: 'vpn.acme.com' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all16Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all17Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 16 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 16 input primitives (incl. paste_text, focus_window, ui_invoke, ui_toggle, ui_set_value, batch, replaceExisting)');
+    check(daemonLines.length === 17 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 17 input primitives (incl. wait_for_ui, paste_text, focus_window, ui_invoke, ui_toggle, ui_set_value, batch, replaceExisting)');
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -254,8 +255,8 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 24 && cuBench.passedScenarios === 24 && cuBench.scorePercent === 100,
-      `Computer-Use 7.0 24-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 28 && cuBench.passedScenarios === 28 && cuBench.scorePercent === 100,
+      `Computer-Use 8.0 28-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuOcrStep = await fetch(`${base}/api/ai/computer-use-step`, {

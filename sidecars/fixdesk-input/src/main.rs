@@ -37,6 +37,7 @@ struct InputAction {
     delta_x: Option<i32>,
     delta_y: Option<i32>,
     duration_ms: Option<u64>,
+    timeout_ms: Option<u64>,
     steps: Option<u32>,
 }
 
@@ -487,6 +488,15 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 .ok_or_else(|| "Missing 'text' for ui_set_value".to_string())?;
             invoke_os_ui_element(name, action.control_type.as_deref(), "set_value", Some(val))
         }
+        "wait_for_ui" => {
+            let query = action
+                .target_name
+                .as_deref()
+                .or(action.window_title.as_deref())
+                .ok_or_else(|| "Missing 'targetName' or 'windowTitle' for wait_for_ui".to_string())?;
+            let timeout = action.timeout_ms.or(action.duration_ms).unwrap_or(5000).clamp(300, 10_000);
+            wait_for_os_ui(query, timeout)
+        }
         "wait" => {
             let ms = action.duration_ms.unwrap_or(500).min(5000);
             thread::sleep(Duration::from_millis(ms));
@@ -575,6 +585,11 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
         "ui_set_value" => {
             if action.target_name.is_none() || action.text.is_none() {
                 return Err("ui_set_value requires targetName and text".to_string());
+            }
+        }
+        "wait_for_ui" => {
+            if action.target_name.is_none() && action.window_title.is_none() {
+                return Err("wait_for_ui requires targetName or windowTitle".to_string());
             }
         }
         "click" | "right_click" | "double_click" | "mouse_down" | "mouse_up" | "scroll"
@@ -1000,6 +1015,33 @@ Write-Error 'Control supports neither Invoke, Toggle, nor SelectionItem pattern'
     Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
+fn wait_for_os_ui(query: &str, timeout_ms: u64) -> Result<(), String> {
+    let want = query.trim().to_lowercase();
+    if want.is_empty() {
+        return Err("Empty query for wait_for_ui".to_string());
+    }
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_millis(timeout_ms);
+    loop {
+        let (title, _bounds, elems) = dump_os_ui_tree(1920, 1080);
+        if title.to_lowercase().contains(&want) {
+            return Ok(());
+        }
+        if elems.iter().any(|e| {
+            e.get("name")
+                .and_then(|v| v.as_str())
+                .map(|n| n.to_lowercase().contains(&want))
+                .unwrap_or(false)
+        }) {
+            return Ok(());
+        }
+        if started.elapsed() >= deadline {
+            return Err(format!("Timed out after {timeout_ms}ms waiting for UI element/window \"{query}\""));
+        }
+        thread::sleep(Duration::from_millis(350));
+    }
+}
+
 fn set_os_clipboard(text: &str) -> Result<(), String> {
     if cfg!(target_os = "windows") {
         let safe = escape_ps_single_quoted(text);
@@ -1208,6 +1250,7 @@ fn main() {
                 delta_x: None,
                 delta_y: None,
                 duration_ms: None,
+                timeout_ms: None,
                 steps: None,
             },
             dry_run,
@@ -1355,9 +1398,14 @@ mod tests {
         assert!(validate_dry_run(&ui_set).is_ok());
 
         let paste: InputAction =
-            serde_json::from_str(r#"{"type":"paste_text","text":"https://intranet.acme.com/sso?org=1","replaceExisting":true,"pressEnter":true}"#)
+            serde_json::from_str(r#"{"type":"paste_text","text":"https://sso.acme.com/auth?org=1","replaceExisting":true,"pressEnter":true}"#)
                 .expect("valid paste_text");
         assert!(validate_dry_run(&paste).is_ok());
+
+        let wait_ui: InputAction =
+            serde_json::from_str(r#"{"type":"wait_for_ui","windowTitle":"Device Manager","timeoutMs":4000}"#)
+                .expect("valid wait_for_ui");
+        assert!(validate_dry_run(&wait_ui).is_ok());
 
         assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }

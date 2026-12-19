@@ -15,6 +15,7 @@ export type ComputerUseActionType =
   | 'ui_toggle'
   | 'ui_set_value'
   | 'paste_text'
+  | 'wait_for_ui'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -50,7 +51,7 @@ export interface FailedTargetRef {
 export type ComputerUseRiskLevel = 'low' | 'medium' | 'high';
 
 export interface ComputerUseMicroAction {
-  type: 'click' | 'double_click' | 'right_click' | 'type' | 'key' | 'hotkey' | 'scroll' | 'wait';
+  type: 'click' | 'double_click' | 'right_click' | 'type' | 'paste_text' | 'key' | 'hotkey' | 'scroll' | 'wait' | 'wait_for_ui';
   x?: number;
   y?: number;
   text?: string;
@@ -59,6 +60,9 @@ export interface ComputerUseMicroAction {
   key?: string;
   modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
   keys?: string[];
+  targetName?: string;
+  windowTitle?: string;
+  timeoutMs?: number;
   deltaY?: number;
   deltaX?: number;
   durationMs?: number;
@@ -435,6 +439,7 @@ export function assessComputerUseRisk(
     [
       'scroll',
       'wait',
+      'wait_for_ui',
       'focus_window',
       'ui_invoke',
       'ui_toggle',
@@ -1019,6 +1024,181 @@ export function parameterizeStepText(raw: string | undefined): string | undefine
   return raw;
 }
 
+export function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+export function fuzzyTokenMatchesText(token: string, targetText: string): boolean {
+  const t = token.toLowerCase();
+  const haystack = targetText.toLowerCase();
+  if (haystack.includes(t)) return true;
+  if (t.length < 4) return false;
+  const words = haystack.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  const maxEdits = t.length >= 7 ? 2 : 1;
+  for (const w of words) {
+    if (Math.abs(w.length - t.length) > maxEdits) continue;
+    if (levenshteinDistance(t, w) <= maxEdits) return true;
+  }
+  return false;
+}
+
+const SECURITY_BLOCKING_MODAL_RE =
+  /\b(user account control|windows security|windows protected your pc|enter network credentials|smartscreen|do you want to allow this app)\b/i;
+
+const BENIGN_DISMISS_BUTTON_RE =
+  /^(remind me later|not now|maybe later|skip for now|no thanks|accept all cookies|accept cookies|dismiss|got it)$/i;
+
+export function detectBlockingPopup(
+  goal: string,
+  windowTitle: string | undefined,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox
+): ComputerUseProposal | null {
+  const goalLower = goal.toLowerCase();
+  const titleText = (windowTitle || '').trim();
+  const allText = `${titleText} ${indexedUiTree.map((e) => e.name).join(' ')}`;
+
+  // 1. Unexpected Security / UAC / Credential Modal -> immediate safe human escalation
+  if (SECURITY_BLOCKING_MODAL_RE.test(allText) && !/\b(uac|credential|smartscreen|security)\b/i.test(goalLower)) {
+    return assessComputerUseRisk({
+      action: 'escalate',
+      windowTitle: titleText || undefined,
+      targetLabel: titleText || 'Security / UAC Prompt Detected',
+      expectedOutcome: 'Halts automation so a human IT technician can review the security/elevation prompt.',
+      confidence: 0.99,
+      reasoning: `Unexpected security/UAC/credential prompt detected ("${titleText || 'Elevation Dialog'}"). Escalating to human IT technician per zero-trust policy.`,
+      providerUsed: 'cu8-popup-interceptor',
+    });
+  }
+
+  // 2. Benign nuisance modal ("Remind me later", "Not now", "Accept all cookies") -> auto-dismiss
+  if (!/\b(remind|cookie|update|skip|dismiss)\b/i.test(goalLower)) {
+    const dismissBtn = indexedUiTree.find(
+      (el) =>
+        el.isEnabled !== false &&
+        INTERACTIVE_CONTROL_TYPES.has((el.controlType || '').toLowerCase()) &&
+        BENIGN_DISMISS_BUTTON_RE.test(el.name.trim())
+    );
+    if (dismissBtn) {
+      return assessComputerUseRisk({
+        action: 'click',
+        x: dismissBtn.cx,
+        y: dismissBtn.cy,
+        displayBounds,
+        elementId: dismissBtn.id,
+        snappedElement: dismissBtn.name,
+        targetName: dismissBtn.name,
+        controlType: dismissBtn.controlType,
+        windowTitle: titleText || undefined,
+        targetLabel: `[#${dismissBtn.id}] ${dismissBtn.name} (Auto-Dismiss Nuisance Popup)`,
+        expectedOutcome: `Dismisses blocking popup via "${dismissBtn.name}" so the workflow can resume.`,
+        confidence: 0.95,
+        reasoning: `Detected benign blocking popup button "${dismissBtn.name}". Dismissing obstacle automatically before continuing goal.`,
+        providerUsed: 'cu8-popup-interceptor',
+      });
+    }
+  }
+
+  return null;
+}
+
+export function resolveRelativeAnchorTarget(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  ocrBlocks: OcrTextBlock[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  const m = goal.match(
+    /(?:click|toggle|press|select|enable|disable|check|uncheck)\s+(?:the\s+)?(.+?)\s+(next to|beside|to the right of|right of|left of|below|under|above)\s+(?:the\s+)?(.+)$/i
+  );
+  if (!m) return null;
+  const targetPhrase = m[1].trim().toLowerCase();
+  const relation = m[2].trim().toLowerCase();
+  const anchorPhrase = m[3].replace(/[.?!]+$/, '').trim().toLowerCase();
+  if (!targetPhrase || !anchorPhrase) return null;
+
+  const anchorUia = indexedUiTree.find((el) => fuzzyTokenMatchesText(anchorPhrase, el.name) || el.name.toLowerCase().includes(anchorPhrase));
+  const anchorOcr = !anchorUia
+    ? ocrBlocks.find((b) => fuzzyTokenMatchesText(anchorPhrase, b.text) || b.text.toLowerCase().includes(anchorPhrase))
+    : undefined;
+  if (!anchorUia && !anchorOcr) return null;
+
+  const ax = anchorUia ? anchorUia.cx : clamp01(anchorOcr!.x + anchorOcr!.width / 2);
+  const ay = anchorUia ? anchorUia.cy : clamp01(anchorOcr!.y + anchorOcr!.height / 2);
+  const anchorName = anchorUia ? anchorUia.name : anchorOcr!.text;
+
+  const targetWords = targetPhrase.split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  const candidates = indexedUiTree
+    .filter((el) => {
+      if (el.isEnabled === false) return false;
+      if (anchorUia && el.id === anchorUia.id) return false;
+      const ct = (el.controlType || '').toLowerCase();
+      if (!INTERACTIVE_CONTROL_TYPES.has(ct)) return false;
+      const combined = `${el.name} ${ct}`.toLowerCase();
+      return targetWords.some((tw) => fuzzyTokenMatchesText(tw, combined));
+    })
+    .map((el) => {
+      const dx = el.cx - ax;
+      const dy = el.cy - ay;
+      let validDir = false;
+      let score = Infinity;
+      if (relation === 'next to' || relation === 'beside') {
+        validDir = Math.abs(dy) <= 0.06;
+        score = Math.abs(dy) * 6 + Math.abs(dx);
+      } else if (relation === 'right of' || relation === 'to the right of') {
+        validDir = dx > 0 && Math.abs(dy) <= 0.06;
+        score = Math.abs(dy) * 6 + dx;
+      } else if (relation === 'left of') {
+        validDir = dx < 0 && Math.abs(dy) <= 0.06;
+        score = Math.abs(dy) * 6 + Math.abs(dx);
+      } else if (relation === 'below' || relation === 'under') {
+        validDir = dy > 0 && Math.abs(dx) <= 0.16;
+        score = Math.abs(dx) * 4 + dy;
+      } else if (relation === 'above') {
+        validDir = dy < 0 && Math.abs(dx) <= 0.16;
+        score = Math.abs(dx) * 4 + Math.abs(dy);
+      }
+      return { el, validDir, score };
+    })
+    .filter((c) => c.validDir)
+    .sort((a, b) => a.score - b.score);
+
+  const winner = candidates[0]?.el;
+  if (!winner) return null;
+
+  return assessComputerUseRisk({
+    action: 'click',
+    x: winner.cx,
+    y: winner.cy,
+    displayBounds,
+    elementId: winner.id,
+    snappedElement: winner.name,
+    targetName: winner.name,
+    controlType: winner.controlType,
+    windowTitle,
+    targetLabel: `[#${winner.id}] ${winner.name} (${relation} "${anchorName}")`,
+    expectedOutcome: `Clicks "${winner.name}" spatially aligned ${relation} "${anchorName}".`,
+    confidence: 0.97,
+    reasoning: `Disambiguated repeated control "${winner.name}" using spatial anchor "${anchorName}" (${relation}) at (${winner.cx}, ${winner.cy}).`,
+    providerUsed: 'cu8-spatial-anchor',
+  });
+}
+
 export function splitCompoundGoal(goal: string): string[] {
   const trimmed = goal.trim();
   if (!trimmed) return [];
@@ -1217,6 +1397,32 @@ export async function proposeComputerUseStep(
     }
   }
 
+  // Computer-Use 8.0 — Stage 0.25: Blocking Popup & Security Modal Interceptor
+  if (indexedUiTree.length > 0 || params.windowTitle) {
+    const popupAction = detectBlockingPopup(activeGoal, params.windowTitle, indexedUiTree, displayBounds);
+    if (popupAction) {
+      return { ...popupAction, ...clauseMeta };
+    }
+  }
+
+  // Computer-Use 8.0 — Stage 0.3: Explicit Conditional Wait-for-UI ("wait for Device Manager to open")
+  const waitMatch = activeGoal.match(/^wait\s+(?:for|until)\s+["']?([^"']+?)["']?(?:\s+(?:to\s+(?:open|appear|load)|window))?$/i);
+  if (waitMatch?.[1] && !stepHistory.some((s) => s.action === 'wait_for_ui')) {
+    const waitTarget = waitMatch[1].trim();
+    return assessComputerUseRisk({
+      action: 'wait_for_ui',
+      targetName: waitTarget,
+      windowTitle: waitTarget,
+      waitMs: 5000,
+      ...clauseMeta,
+      targetLabel: `Wait for UI: "${waitTarget}" (up to 5s)`,
+      expectedOutcome: `Polls live OS UIA tree every 350ms until "${waitTarget}" renders.`,
+      confidence: 0.96,
+      reasoning: `Uses conditional wait_for_ui synchronization for "${waitTarget}" instead of a fixed blind sleep.`,
+      providerUsed: 'cu8-wait-for-ui',
+    });
+  }
+
   // Computer-Use 5.0 — Stage 0.5: Multi-Window Awareness & Background Window Auto-Focus
   if (openWindows.length > 0 && !stuck.isStuck) {
     const goalLower = params.goal.toLowerCase();
@@ -1288,7 +1494,31 @@ export async function proposeComputerUseStep(
     return [w];
   });
 
-  // Computer-Use 5.0 — Stage 1: Native OS UI Automation (UIA) Grounding + Native Invoke Pattern + Self-Healing Ladder
+  // Computer-Use 8.0 — Stage 0.9: Spatial Relative-Anchor Disambiguation ("Click Toggle next to Bluetooth")
+  if (indexedUiTree.length > 0) {
+    const relTarget = resolveRelativeAnchorTarget(
+      activeGoal,
+      indexedUiTree,
+      ocrBlocks,
+      displayBounds,
+      params.windowTitle
+    );
+    if (relTarget) {
+      const alreadyHitRel = stepHistory.some(
+        (s) =>
+          typeof s.x === 'number' &&
+          typeof s.y === 'number' &&
+          typeof relTarget.x === 'number' &&
+          typeof relTarget.y === 'number' &&
+          Math.hypot(s.x - relTarget.x, s.y - relTarget.y) < 0.02
+      );
+      if (!alreadyHitRel) {
+        return { ...relTarget, ...clauseMeta };
+      }
+    }
+  }
+
+  // Computer-Use 5.0 — Stage 1: Native OS UI Automation (UIA) Grounding + Fuzzy Typo Tolerance + Native Invoke Pattern + Self-Healing Ladder
   if (indexedUiTree.length > 0 && expandedSets.length > 0) {
     const scored = indexedUiTree
       .map((el) => {
@@ -1297,7 +1527,7 @@ export async function proposeComputerUseStep(
         const elName = (el.name || '').toLowerCase();
         const ctLower = (el.controlType || '').toLowerCase();
         if (!elName) return { el, score: 0 };
-        const hits = expandedSets.filter((syns) => syns.some((s) => elName.includes(s))).length;
+        const hits = expandedSets.filter((syns) => syns.some((s) => fuzzyTokenMatchesText(s, elName))).length;
         if (hits === 0) return { el, score: 0 };
         const baseScore = hits / Math.max(1, expandedSets.length);
         const interactiveBoost = INTERACTIVE_CONTROL_TYPES.has(ctLower) ? 1.5 : 0.85;
@@ -1473,7 +1703,7 @@ export async function proposeComputerUseStep(
           return { blk, cx, cy, score: 0 };
         }
         const txtLower = blk.text.toLowerCase();
-        const hits = expandedSets.filter((syns) => syns.some((s) => txtLower.includes(s))).length;
+        const hits = expandedSets.filter((syns) => syns.some((s) => fuzzyTokenMatchesText(s, txtLower))).length;
         if (hits === 0) return { blk, cx, cy, score: 0 };
         const baseScore = hits / Math.max(1, expandedSets.length);
         // Prefer compact button-like labels over long sentences

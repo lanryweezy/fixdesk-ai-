@@ -326,7 +326,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '7.0';
+  version: '8.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -335,7 +335,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 24-Scenario Computer-Use 7.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 28-Scenario Computer-Use 8.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -696,11 +696,65 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Verified Ctrl+Z text undo, re-toggle rollback, and Escape modal dismiss';
   });
 
+  await runCase('CU-25', 'Spatial Relative-Anchor Disambiguation (Repeated Table Buttons)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click Toggle next to Bluetooth',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Wi-Fi', controlType: 'Text', x: 0.1, y: 0.25, width: 0.15, height: 0.04 },
+        { name: 'Toggle', controlType: 'ToggleSwitch', x: 0.7, y: 0.25, width: 0.08, height: 0.04, isEnabled: true },
+        { name: 'Bluetooth', controlType: 'Text', x: 0.1, y: 0.55, width: 0.15, height: 0.04 },
+        { name: 'Toggle', controlType: 'ToggleSwitch', x: 0.7, y: 0.55, width: 0.08, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(p.providerUsed === 'cu8-spatial-anchor' && Math.abs((p.y || 0) - 0.57) < 0.02, `Picked wrong row toggle: y=${p.y}`);
+    return `Disambiguated Bluetooth row Toggle at (${p.x}, ${p.y}) instead of Wi-Fi row`;
+  });
+
+  await runCase('CU-26', 'Blocking Popup Interceptor (Auto-Dismiss Nuisance & Halt on UAC)', async () => {
+    const benign = await proposeComputerUseStep(null, {
+      goal: 'Click Send/Receive',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Update Available', controlType: 'Text', x: 0.3, y: 0.3, width: 0.4, height: 0.05 },
+        { name: 'Remind me later', controlType: 'Button', x: 0.4, y: 0.5, width: 0.16, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(benign.providerUsed === 'cu8-popup-interceptor' && benign.action === 'click', 'Failed to auto-dismiss benign popup');
+    const uac = await proposeComputerUseStep(null, {
+      goal: 'Click Send/Receive',
+      platform: 'win32',
+      windowTitle: 'User Account Control',
+      uiTree: [{ name: 'Do you want to allow this app to make changes?', controlType: 'Text', x: 0.2, y: 0.3, width: 0.6, height: 0.06 }],
+    });
+    assert(uac.providerUsed === 'cu8-popup-interceptor' && uac.action === 'escalate' && uac.riskLevel === 'high', 'Failed to halt on unexpected UAC modal');
+    return 'Auto-dismissed "Remind me later" popup and halted immediately on UAC prompt';
+  });
+
+  await runCase('CU-27', 'Fuzzy Typo-Tolerant UIA Grounding (Levenshtein Similarity)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click Disconect Wiregaurd',
+      platform: 'win32',
+      uiTree: [{ name: 'Disconnect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+    });
+    assert(p.providerUsed === 'os-uia-tree' && p.action === 'click' && p.snappedElement === 'Disconnect WireGuard', `Fuzzy match failed: ${JSON.stringify(p)}`);
+    return 'Matched typo "Disconect Wiregaurd" -> "Disconnect WireGuard" via Levenshtein similarity';
+  });
+
+  await runCase('CU-28', 'Conditional wait_for_ui Synchronization Primitive', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Wait for Device Manager to open',
+      platform: 'win32',
+    });
+    assert(p.action === 'wait_for_ui' && p.targetName === 'Device Manager' && p.riskLevel === 'low', `wait_for_ui mismatch: ${JSON.stringify(p)}`);
+    return `Emitted conditional wait_for_ui for "${p.targetName}" (timeout ${p.waitMs}ms)`;
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '7.0',
+    version: '8.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),

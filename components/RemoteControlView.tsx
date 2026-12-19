@@ -38,6 +38,7 @@ interface PendingComputerUseProposal {
     | 'ui_toggle'
     | 'ui_set_value'
     | 'paste_text'
+    | 'wait_for_ui'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -1365,6 +1366,14 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           deltaY: p.scrollDeltaY || 3,
         });
         summary = `SCROLL (dy=${p.scrollDeltaY || 3})`;
+      } else if (p.action === 'wait_for_ui') {
+        sendCommand('robot-input-action', {
+          type: 'wait_for_ui',
+          targetName: p.targetName || p.windowTitle,
+          windowTitle: p.windowTitle || p.targetName,
+          timeoutMs: p.waitMs || 5000,
+        });
+        summary = `WAIT_FOR_UI "${p.targetName || p.windowTitle}" (max ${p.waitMs || 5000}ms)`;
       } else if (p.action === 'wait') {
         sendCommand('robot-input-action', {
           type: 'wait',
@@ -2026,10 +2035,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 7.0 Co-Pilot
+                    Computer-Use 8.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Multi-monitor DPI UIA, compound clauses, scroll-to-find, native OCR, 1-click Undo, and 24-scenario verifier.
+                    Popup interceptor, spatial anchors, fuzzy UIA/OCR, conditional wait_for_ui, Undo, and 28-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2130,7 +2139,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 7.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 8.0'}
                   </button>
                 </div>
 
