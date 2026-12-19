@@ -32,7 +32,9 @@ struct InputAction {
     replace_existing: Option<bool>,
     actions: Option<Vec<InputAction>>,
     window_title: Option<String>,
+    window_op: Option<String>,
     target_name: Option<String>,
+    option_value: Option<String>,
     control_type: Option<String>,
     delta_x: Option<i32>,
     delta_y: Option<i32>,
@@ -54,6 +56,8 @@ struct ActionResponse {
     display: Option<(i32, i32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<(i32, i32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
 }
 
 fn ok_response() -> ActionResponse {
@@ -64,6 +68,19 @@ fn ok_response() -> ActionResponse {
         platform: None,
         display: None,
         cursor: None,
+        value: None,
+    }
+}
+
+fn ok_value_response(val: String) -> ActionResponse {
+    ActionResponse {
+        ok: true,
+        error: None,
+        driver: None,
+        platform: None,
+        display: None,
+        cursor: None,
+        value: Some(val),
     }
 }
 
@@ -75,6 +92,7 @@ fn err_response(msg: impl Into<String>) -> ActionResponse {
         platform: None,
         display: None,
         cursor: None,
+        value: None,
     }
 }
 
@@ -488,6 +506,38 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 .ok_or_else(|| "Missing 'text' for ui_set_value".to_string())?;
             invoke_os_ui_element(name, action.control_type.as_deref(), "set_value", Some(val))
         }
+        "ui_select" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_select".to_string())?;
+            let opt = action
+                .option_value
+                .as_deref()
+                .or(action.text.as_deref())
+                .ok_or_else(|| "Missing 'optionValue' for ui_select".to_string())?;
+            select_os_ui_option(name, opt, action.control_type.as_deref())
+        }
+        "ui_read_value" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_read_value".to_string())?;
+            let _ = read_os_ui_value(name, action.control_type.as_deref())?;
+            Ok(())
+        }
+        "window_action" => {
+            let query = action
+                .window_title
+                .as_deref()
+                .or(action.target_name.as_deref())
+                .ok_or_else(|| "Missing 'windowTitle' for window_action".to_string())?;
+            let op = action
+                .window_op
+                .as_deref()
+                .ok_or_else(|| "Missing 'windowOp' for window_action".to_string())?;
+            execute_os_window_action(query, op)
+        }
         "wait_for_ui" => {
             let query = action
                 .target_name
@@ -587,6 +637,29 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 return Err("ui_set_value requires targetName and text".to_string());
             }
         }
+        "ui_select" => {
+            if action.target_name.is_none() || (action.option_value.is_none() && action.text.is_none()) {
+                return Err("ui_select requires targetName and optionValue".to_string());
+            }
+        }
+        "ui_read_value" => {
+            if action.target_name.is_none() {
+                return Err("ui_read_value requires targetName".to_string());
+            }
+        }
+        "window_action" => {
+            if action.window_title.is_none() && action.target_name.is_none() {
+                return Err("window_action requires windowTitle or targetName".to_string());
+            }
+            let op = action
+                .window_op
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase();
+            if !matches!(op.as_str(), "maximize" | "minimize" | "restore" | "close") {
+                return Err("window_action requires windowOp in [maximize, minimize, restore, close]".to_string());
+            }
+        }
         "wait_for_ui" => {
             if action.target_name.is_none() && action.window_title.is_none() {
                 return Err("wait_for_ui requires targetName or windowTitle".to_string());
@@ -610,12 +683,24 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
             platform: Some(std::env::consts::OS),
             display,
             cursor,
+            value: None,
         };
     }
 
     if dry_run {
         return match validate_dry_run(action) {
             Ok(()) => ok_response(),
+            Err(msg) => err_response(msg),
+        };
+    }
+
+    if action.action_type == "ui_read_value" {
+        let name = match action.target_name.as_deref() {
+            Some(n) => n,
+            None => return err_response("Missing 'targetName' for ui_read_value"),
+        };
+        return match read_os_ui_value(name, action.control_type.as_deref()) {
+            Ok(val) => ok_value_response(val),
             Err(msg) => err_response(msg),
         };
     }
@@ -714,16 +799,17 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
     if ($name -and $r.Width -gt 4 -and $r.Height -gt 4 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X)) {{
       $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','')
       $val = $null
+      $togState = $null
       if (-not $el.Current.IsPassword) {{
         $vp = $null
         if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
           $rawVal = [string]$vp.Current.Value
           if ($rawVal) {{ $val = $rawVal.Substring(0, [Math]::Min($rawVal.Length, 60)) }}
-        }} else {{
-          $tp = $null
-          if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
-            $val = [string]$tp.Current.ToggleState
-          }}
+        }}
+        $tp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
+          $togState = ([string]$tp.Current.ToggleState).ToLower()
+          if (-not $val) {{ $val = [string]$tp.Current.ToggleState }}
         }}
       }}
       $out += [PSCustomObject]@{{
@@ -736,6 +822,7 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
         isEnabled = [bool]$el.Current.IsEnabled
         focused = [bool]$el.Current.HasKeyboardFocus
         value = $val
+        toggleState = $togState
       }}
     }}
   }} catch {{}}
@@ -1015,6 +1102,189 @@ Write-Error 'Control supports neither Invoke, Toggle, nor SelectionItem pattern'
     Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
+fn select_os_ui_option(
+    target_name: &str,
+    option_value: &str,
+    control_type: Option<&str>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct UIA dropdown selection is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let safe_opt = escape_ps_single_quoted(option_value);
+    let safe_ct = escape_ps_single_quoted(control_type.unwrap_or(""));
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Sel {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$hwnd = [Win32Sel]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Error 'No active foreground window'; exit 1 }}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wantName = '{safe_name}'.ToLower()
+$wantOpt = '{safe_opt}'.ToLower()
+$wantCt = '{safe_ct}'.ToLower()
+$found = $null
+for ($i = 0; $i -lt $all.Count; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) {{ continue }}
+    $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+    if (-not $n.Contains($wantName)) {{ continue }}
+    $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','').ToLower()
+    if ($wantCt -and $ct -ne $wantCt) {{ continue }}
+    $found = $el; break
+  }} catch {{}}
+}}
+if ($null -eq $found) {{ Write-Error "Dropdown control not found: {safe_name}"; exit 1 }}
+$ec = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) {{
+  try {{ $ec.Expand() }} catch {{}}
+  Start-Sleep -Milliseconds 150
+}}
+$items = $found.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+for ($j = 0; $j -lt $items.Count; $j++) {{
+  try {{
+    $it = $items.Item($j)
+    if (($it.Current.Name).ToLower().Contains($wantOpt)) {{
+      $sp = $null
+      if ($it.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {{
+        $sp.Select()
+        if ($null -ne $ec) {{ try {{ $ec.Collapse() }} catch {{}} }}
+        Write-Output 'OK'; exit 0
+      }}
+    }}
+  }} catch {{}}
+}}
+$vp = $null
+if ($found.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+  $vp.SetValue('{safe_opt}')
+  Write-Output 'OK'; exit 0
+}}
+Write-Error "Option '{safe_opt}' not found inside '{safe_name}'"; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute ui_select helper: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+fn read_os_ui_value(target_name: &str, control_type: Option<&str>) -> Result<String, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct UIA value read is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let safe_ct = escape_ps_single_quoted(control_type.unwrap_or(""));
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Rd {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$hwnd = [Win32Rd]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Error 'No active foreground window'; exit 1 }}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wantName = '{safe_name}'.ToLower()
+$wantCt = '{safe_ct}'.ToLower()
+for ($i = 0; $i -lt $all.Count; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+    if (-not $n.Contains($wantName)) {{ continue }}
+    $ct = ($el.Current.ControlType.ProgrammaticName -replace 'ControlType\.','').ToLower()
+    if ($wantCt -and $ct -ne $wantCt) {{ continue }}
+    if ($el.Current.IsPassword) {{ Write-Error 'Refusing to read password field'; exit 1 }}
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+      Write-Output ([string]$vp.Current.Value); exit 0
+    }}
+    $tp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
+      Write-Output ([string]$tp.Current.ToggleState); exit 0
+    }}
+    Write-Output ([string]$el.Current.Name); exit 0
+  }} catch {{}}
+}}
+Write-Error "UIA element not found: {safe_name}"; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute ui_read_value helper: {e}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+fn execute_os_window_action(query: &str, op: &str) -> Result<(), String> {
+    let safe_q = escape_ps_single_quoted(query);
+    let op_lower = op.to_lowercase();
+    if cfg!(target_os = "windows") {
+        let cmd_code = match op_lower.as_str() {
+            "maximize" => 3,
+            "minimize" => 6,
+            "restore" => 9,
+            "close" => 0,
+            _ => return Err(format!("Unsupported window_action op: {op}")),
+        };
+        let ps = if op_lower == "close" {
+            format!(
+                r#"
+$q = '{safe_q}'.ToLower()
+$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle.ToLower().Contains($q) -or $_.ProcessName.ToLower().Contains($q)) }} | Select-Object -First 1
+if ($null -eq $proc) {{ Write-Error "Window not found: $q"; exit 1 }}
+$proc.CloseMainWindow() | Out-Null
+Write-Output 'OK'
+"#
+            )
+        } else {
+            format!(
+                r#"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32WinOp {{ [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); }}' -ErrorAction SilentlyContinue
+$q = '{safe_q}'.ToLower()
+$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle.ToLower().Contains($q) -or $_.ProcessName.ToLower().Contains($q)) }} | Select-Object -First 1
+if ($null -eq $proc) {{ Write-Error "Window not found: $q"; exit 1 }}
+[Win32WinOp]::ShowWindowAsync($proc.MainWindowHandle, {cmd_code}) | Out-Null
+if ({cmd_code} -ne 6) {{ [Win32WinOp]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }}
+Write-Output 'OK'
+"#
+            )
+        };
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .map_err(|e| format!("Failed to spawn window_action helper: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let safe_mac = query.replace('"', "");
+        let script = match op_lower.as_str() {
+            "minimize" => format!(r#"tell application "System Events" to set value of attribute "AXMinimized" of window 1 of (first process whose name contains "{safe_mac}") to true"#),
+            "close" => format!(r#"tell application "{safe_mac}" to close front window"#),
+            _ => format!(r#"tell application "System Events" to set frontmost of (first process whose name contains "{safe_mac}") to true"#),
+        };
+        let output = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("Failed to execute macOS window_action: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Err("window_action is supported on Windows and macOS".to_string())
+}
+
 fn wait_for_os_ui(query: &str, timeout_ms: u64) -> Result<(), String> {
     let want = query.trim().to_lowercase();
     if want.is_empty() {
@@ -1245,7 +1515,9 @@ fn main() {
                 replace_existing: None,
                 actions: None,
                 window_title: None,
+                window_op: None,
                 target_name: None,
+                option_value: None,
                 control_type: None,
                 delta_x: None,
                 delta_y: None,
@@ -1406,6 +1678,30 @@ mod tests {
             serde_json::from_str(r#"{"type":"wait_for_ui","windowTitle":"Device Manager","timeoutMs":4000}"#)
                 .expect("valid wait_for_ui");
         assert!(validate_dry_run(&wait_ui).is_ok());
+
+        let ui_select: InputAction = serde_json::from_str(
+            r#"{"type":"ui_select","targetName":"Power Plan","optionValue":"High Performance"}"#,
+        )
+        .expect("valid ui_select");
+        assert!(validate_dry_run(&ui_select).is_ok());
+
+        let ui_read: InputAction = serde_json::from_str(
+            r#"{"type":"ui_read_value","targetName":"IPv4 Address"}"#,
+        )
+        .expect("valid ui_read_value");
+        assert!(validate_dry_run(&ui_read).is_ok());
+
+        let win_act: InputAction = serde_json::from_str(
+            r#"{"type":"window_action","windowTitle":"Microsoft Outlook","windowOp":"maximize"}"#,
+        )
+        .expect("valid window_action");
+        assert!(validate_dry_run(&win_act).is_ok());
+
+        let bad_win_act: InputAction = serde_json::from_str(
+            r#"{"type":"window_action","windowTitle":"Microsoft Outlook","windowOp":"explode"}"#,
+        )
+        .expect("invalid window_action");
+        assert!(validate_dry_run(&bad_win_act).is_err());
 
         assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }

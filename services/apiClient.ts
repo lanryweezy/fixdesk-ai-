@@ -690,9 +690,12 @@ export class FixDeskApiClient {
         | 'run_playbook'
         | 'batch'
         | 'focus_window'
+        | 'window_action'
         | 'ui_invoke'
         | 'ui_toggle'
         | 'ui_set_value'
+        | 'ui_select'
+        | 'ui_read_value'
         | 'paste_text'
         | 'wait_for_ui'
         | 'click'
@@ -743,7 +746,10 @@ export class FixDeskApiClient {
       elementId?: number;
       snappedElement?: string;
       windowTitle?: string;
+      windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
       targetName?: string;
+      optionValue?: string;
+      readValue?: string;
       controlType?: string;
       nativeInvokeSpec?: {
         mode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value';
@@ -766,7 +772,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '8.0';
+      version: '9.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;

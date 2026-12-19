@@ -64,6 +64,7 @@ export interface AutonomousEpisodeTraceItem {
   screenDiffPct?: number;
   localDiffPct?: number;
   verification?: ComputerUseVerifyResult;
+  recoveryHint?: string;
   pauseReason?: string;
 }
 
@@ -140,6 +141,7 @@ export async function runAutonomousComputerUseEpisode(
   const subTasks = decomp.subTasks.map((s) => ({ ...s }));
   const stepHistory: ComputerUseStepHistoryEntry[] = [];
   const failedTargets: FailedTargetRef[] = [];
+  const noEffectCounts = new Map<string, number>();
   const trace: AutonomousEpisodeTraceItem[] = [];
   let lastScreenDiffPct: number | undefined;
   let lastLocalDiffPct: number | undefined;
@@ -251,6 +253,25 @@ export async function runAutonomousComputerUseEpisode(
       reasoning: proposal.reasoning,
     });
 
+    let recoveryHint: string | undefined;
+    if (verification.status === 'no_effect') {
+      const targetKey = `${proposal.snappedElement || proposal.targetName || proposal.targetLabel || 'unknown'}:${proposal.x ?? ''}:${proposal.y ?? ''}`;
+      const hits = (noEffectCounts.get(targetKey) || 0) + 1;
+      noEffectCounts.set(targetKey, hits);
+      if (proposal.action === 'click' && hits === 1) {
+        recoveryHint = 'Escalating from single click to double_click on next turn.';
+      } else if (proposal.action === 'double_click' && hits <= 2) {
+        recoveryHint = 'Escalating from double_click to native OS ui_invoke on next turn.';
+      } else {
+        recoveryHint = `Blacklisting unresponsive target "${proposal.snappedElement || proposal.targetName || 'control'}" after ${hits} no-effect attempt(s).`;
+        failedTargets.push({
+          x: proposal.x,
+          y: proposal.y,
+          targetName: proposal.snappedElement || proposal.targetName,
+        });
+      }
+    }
+
     trace.push({
       step: stepIdx,
       proposal,
@@ -258,6 +279,7 @@ export async function runAutonomousComputerUseEpisode(
       screenDiffPct: execRes.screenDiffPct,
       localDiffPct: execRes.localDiffPct,
       verification,
+      recoveryHint,
     });
 
     if (verification.status === 'uac_or_error') {
@@ -270,14 +292,6 @@ export async function runAutonomousComputerUseEpisode(
         failedTargets,
         summary: `Paused at step ${stepIdx} due to error/UAC dialog: ${verification.summary}`,
       };
-    }
-
-    if (verification.status === 'no_effect' && proposal.action !== 'click' && proposal.action !== 'double_click') {
-      failedTargets.push({
-        x: proposal.x,
-        y: proposal.y,
-        targetName: proposal.snappedElement || proposal.targetName,
-      });
     }
 
     if (verification.verified) {
@@ -326,7 +340,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '8.0';
+  version: '9.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -335,7 +349,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 28-Scenario Computer-Use 8.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 32-Scenario Computer-Use 9.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -750,11 +764,102 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return `Emitted conditional wait_for_ui for "${p.targetName}" (timeout ${p.waitMs}ms)`;
   });
 
+  await runCase('CU-29', 'Idempotent Toggle & Edit Value Skip (Never Flip Already-ON Switch)', async () => {
+    const pToggle = await proposeComputerUseStep(null, {
+      goal: 'Enable Windows Firewall',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Windows Firewall', controlType: 'ToggleSwitch', x: 0.6, y: 0.4, width: 0.1, height: 0.04, isEnabled: true, toggleState: 'on', value: 'On' },
+      ],
+    });
+    const pEdit = await proposeComputerUseStep(null, {
+      goal: 'Set "proxy.acme.com" in Proxy Server field',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Proxy Server', controlType: 'Edit', x: 0.3, y: 0.4, width: 0.3, height: 0.04, isEnabled: true, value: 'proxy.acme.com' },
+      ],
+    });
+    assert(pToggle.action === 'done' && pToggle.providerUsed === 'cu9-idempotent-state-check', `Expected idempotent skip on ON toggle, got ${pToggle.action}`);
+    assert(pEdit.action === 'done' && pEdit.providerUsed === 'cu9-idempotent-state-check', `Expected idempotent skip on matching Edit value, got ${pEdit.action}`);
+    return 'Skipped redundant toggle & edit when UIA state already matched target';
+  });
+
+  await runCase('CU-30', 'Multi-Field Atomic Form Auto-Batcher + Credential High-Risk Escalation', async () => {
+    const uiTree: UiTreeElement[] = [
+      { name: 'Host', controlType: 'Edit', x: 0.25, y: 0.3, width: 0.3, height: 0.04, isEnabled: true },
+      { name: 'Port', controlType: 'Edit', x: 0.25, y: 0.4, width: 0.15, height: 0.04, isEnabled: true },
+      { name: 'Password', controlType: 'Edit', x: 0.25, y: 0.5, width: 0.3, height: 0.04, isEnabled: true },
+      { name: 'Save', controlType: 'Button', x: 0.6, y: 0.6, width: 0.1, height: 0.04, isEnabled: true },
+    ];
+    const safeForm = await proposeComputerUseStep(null, {
+      goal: 'Fill Host with "vpn.acme.com" and Port with "51820" then click Save',
+      platform: 'win32',
+      uiTree,
+    });
+    assert(
+      safeForm.action === 'batch' &&
+        safeForm.providerUsed === 'cu9-form-batcher' &&
+        safeForm.chainedActions?.length === 3 &&
+        safeForm.riskLevel === 'medium',
+      `Safe form batch mismatch: ${JSON.stringify(safeForm)}`
+    );
+    const credForm = await proposeComputerUseStep(null, {
+      goal: 'Fill Host with "vpn.acme.com" and Password with "s3cr3t" then click Save',
+      platform: 'win32',
+      uiTree,
+    });
+    assert(
+      credForm.action === 'batch' && credForm.riskLevel === 'high' && !credForm.autoApproveEligible,
+      `Password form must require high-risk approval: ${credForm.riskLevel}`
+    );
+    return 'Compiled 3-control atomic form batch and gated password form as high-risk';
+  });
+
+  await runCase('CU-31', 'Native Dropdown / ComboBox Selection (ui_select)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Select "High Performance" from Power Plan dropdown',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Power Plan', controlType: 'ComboBox', x: 0.35, y: 0.45, width: 0.25, height: 0.04, isEnabled: true, value: 'Balanced' },
+      ],
+    });
+    assert(
+      p.action === 'ui_select' &&
+        p.targetName === 'Power Plan' &&
+        p.optionValue === 'High Performance' &&
+        p.providerUsed === 'cu9-dropdown-select',
+      `Dropdown ui_select mismatch: ${JSON.stringify(p)}`
+    );
+    return `Proposed native ui_select "${p.optionValue}" on ComboBox "${p.targetName}"`;
+  });
+
+  await runCase('CU-32', 'Native Window Lifecycle (window_action) & UI Value Read-Back (ui_read_value)', async () => {
+    const winMax = await proposeComputerUseStep(null, {
+      goal: 'Maximize Microsoft Outlook',
+      platform: 'win32',
+      openWindows: [{ title: 'Inbox - Microsoft Outlook', processName: 'OUTLOOK', isForeground: true }],
+    });
+    const readIp = await proposeComputerUseStep(null, {
+      goal: 'Read IPv4 Address value',
+      platform: 'win32',
+      uiTree: [{ name: 'IPv4 Address', controlType: 'Text', x: 0.2, y: 0.3, width: 0.2, height: 0.04, value: '10.20.4.18' }],
+    });
+    assert(
+      winMax.action === 'window_action' && winMax.windowOp === 'maximize' && winMax.windowTitle === 'Inbox - Microsoft Outlook',
+      `window_action mismatch: ${JSON.stringify(winMax)}`
+    );
+    assert(
+      readIp.action === 'ui_read_value' && readIp.targetName === 'IPv4 Address' && readIp.readValue === '10.20.4.18',
+      `ui_read_value mismatch: ${JSON.stringify(readIp)}`
+    );
+    return `Verified native maximize "${winMax.windowTitle}" and UIA read-back "${readIp.readValue}"`;
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '8.0',
+    version: '9.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),

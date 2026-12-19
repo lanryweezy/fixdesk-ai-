@@ -11,9 +11,12 @@ export type ComputerUseActionType =
   | 'run_playbook'
   | 'batch'
   | 'focus_window'
+  | 'window_action'
   | 'ui_invoke'
   | 'ui_toggle'
   | 'ui_set_value'
+  | 'ui_select'
+  | 'ui_read_value'
   | 'paste_text'
   | 'wait_for_ui'
   | 'click'
@@ -51,10 +54,25 @@ export interface FailedTargetRef {
 export type ComputerUseRiskLevel = 'low' | 'medium' | 'high';
 
 export interface ComputerUseMicroAction {
-  type: 'click' | 'double_click' | 'right_click' | 'type' | 'paste_text' | 'key' | 'hotkey' | 'scroll' | 'wait' | 'wait_for_ui';
+  type:
+    | 'click'
+    | 'double_click'
+    | 'right_click'
+    | 'type'
+    | 'paste_text'
+    | 'key'
+    | 'hotkey'
+    | 'scroll'
+    | 'wait'
+    | 'wait_for_ui'
+    | 'ui_select'
+    | 'ui_read_value'
+    | 'window_action';
   x?: number;
   y?: number;
   text?: string;
+  optionValue?: string;
+  windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
   pressEnter?: boolean;
   replaceExisting?: boolean;
   key?: string;
@@ -128,7 +146,10 @@ export interface ComputerUseProposal {
   elementId?: number;
   snappedElement?: string;
   windowTitle?: string;
+  windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
   targetName?: string;
+  optionValue?: string;
+  readValue?: string;
   controlType?: string;
   nativeInvokeSpec?: {
     mode: 'ui_invoke' | 'ui_toggle' | 'ui_set_value';
@@ -398,6 +419,8 @@ export function assessComputerUseRisk(
     draft.action === 'type' ||
     draft.action === 'paste_text' ||
     draft.action === 'ui_set_value' ||
+    draft.action === 'ui_select' ||
+    (draft.action === 'window_action' && draft.windowOp === 'close') ||
     draft.action === 'drag' ||
     draft.action === 'run_playbook' ||
     draft.action === 'batch'
@@ -410,6 +433,10 @@ export function assessComputerUseRisk(
       safetyReason:
         draft.action === 'type' || draft.action === 'paste_text' || draft.action === 'ui_set_value'
           ? 'Text entry onto remote machine requires review.'
+          : draft.action === 'ui_select'
+          ? `Selecting dropdown option "${draft.optionValue || ''}" modifies application state.`
+          : draft.action === 'window_action'
+          ? `Closing window "${draft.windowTitle || ''}" may discard unsaved work.`
           : draft.action === 'batch'
           ? `Atomic ${draft.chainedActions?.length || 1}-step action batch modifies remote desktop state.`
           : draft.action === 'run_playbook'
@@ -441,6 +468,8 @@ export function assessComputerUseRisk(
       'wait',
       'wait_for_ui',
       'focus_window',
+      'window_action',
+      'ui_read_value',
       'ui_invoke',
       'ui_toggle',
       'click',
@@ -816,6 +845,7 @@ export interface UiTreeElement {
   isEnabled?: boolean;
   focused?: boolean;
   value?: string | null;
+  toggleState?: 'on' | 'off' | 'indeterminate' | string | null;
 }
 
 export interface IndexedUiElement extends UiTreeElement {
@@ -1199,6 +1229,340 @@ export function resolveRelativeAnchorTarget(
   });
 }
 
+export function checkIdempotentAlreadySatisfied(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  windowTitle?: string
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const g = goal.trim();
+  const gLower = g.toLowerCase();
+
+  // 1. Idempotent Toggle / CheckBox verification (never accidentally flip an already-ON switch to OFF)
+  const wantsOff = /\b(disable|turn\s+off|switch\s+off|deactivate|uncheck)\b/i.test(gLower);
+  const wantsOn = !wantsOff && /\b(enable|turn\s+on|switch\s+on|activate|check)\b/i.test(gLower);
+  if (wantsOn || wantsOff) {
+    const desired = wantsOn ? 'on' : 'off';
+    const targetWords = gLower
+      .replace(/\b(enable|disable|turn\s+on|turn\s+off|switch\s+on|switch\s+off|activate|deactivate|check|uncheck|toggle|the|button|switch|checkbox|option|setting)\b/gi, ' ')
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3);
+    if (targetWords.length > 0) {
+      const toggleCandidates = indexedUiTree
+        .filter((el) => {
+          const ct = (el.controlType || '').toLowerCase();
+          if (ct !== 'checkbox' && ct !== 'toggleswitch') return false;
+          const st = (el.toggleState || el.value || '').toString().trim().toLowerCase();
+          return st === 'on' || st === 'off' || st === 'checked' || st === 'unchecked' || st === 'true' || st === 'false';
+        })
+        .map((el) => {
+          const hits = targetWords.filter((w) => fuzzyTokenMatchesText(w, el.name)).length;
+          return { el, score: hits / targetWords.length };
+        })
+        .filter((x) => x.score >= 0.5)
+        .sort((a, b) => b.score - a.score);
+
+      const bestToggle = toggleCandidates[0]?.el;
+      if (bestToggle) {
+        const rawState = (bestToggle.toggleState || bestToggle.value || '').toString().trim().toLowerCase();
+        const normalizedState =
+          rawState === 'on' || rawState === 'checked' || rawState === 'true'
+            ? 'on'
+            : rawState === 'off' || rawState === 'unchecked' || rawState === 'false'
+            ? 'off'
+            : null;
+        if (normalizedState === desired) {
+          return assessComputerUseRisk({
+            action: 'done',
+            windowTitle,
+            elementId: bestToggle.id,
+            snappedElement: bestToggle.name,
+            targetName: bestToggle.name,
+            controlType: bestToggle.controlType,
+            targetLabel: `[#${bestToggle.id}] ${bestToggle.name} (Already ${desired.toUpperCase()})`,
+            expectedOutcome: `No action needed: "${bestToggle.name}" is already ${desired.toUpperCase()}.`,
+            confidence: 0.98,
+            reasoning: `Idempotent UIA state check confirmed "${bestToggle.name}" already has toggleState="${normalizedState}". Skipping click to avoid accidentally flipping it to "${desired === 'on' ? 'off' : 'on'}".`,
+            providerUsed: 'cu9-idempotent-state-check',
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Idempotent Edit / ComboBox value check (skip redundant re-typing when field already has exact target value)
+  const valMatch = g.match(/(?:type|enter|set|change|write)\s+["']([^"']+)["']\s+(?:in|into|for|on)\s+(?:the\s+)?(.+)$/i);
+  if (valMatch?.[1] && valMatch?.[2]) {
+    const wantedValue = valMatch[1].trim();
+    const fieldTokens = valMatch[2]
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !['the', 'field', 'box', 'input', 'textbox', 'text'].includes(w));
+    if (fieldTokens.length > 0) {
+      const matchedField = indexedUiTree.find((el) => {
+        const ct = (el.controlType || '').toLowerCase();
+        if (ct !== 'edit' && ct !== 'combobox') return false;
+        if (!el.value) return false;
+        const hits = fieldTokens.filter((w) => fuzzyTokenMatchesText(w, el.name)).length;
+        return hits / fieldTokens.length >= 0.5;
+      });
+      if (matchedField && matchedField.value?.trim().toLowerCase() === wantedValue.toLowerCase()) {
+        return assessComputerUseRisk({
+          action: 'done',
+          windowTitle,
+          elementId: matchedField.id,
+          snappedElement: matchedField.name,
+          targetName: matchedField.name,
+          controlType: matchedField.controlType,
+          targetLabel: `[#${matchedField.id}] ${matchedField.name} (Already "${wantedValue}")`,
+          expectedOutcome: `No action needed: "${matchedField.name}" already contains "${wantedValue}".`,
+          confidence: 0.97,
+          reasoning: `Idempotent UIA value check confirmed "${matchedField.name}" already equals "${matchedField.value}". Skipping redundant input.`,
+          providerUsed: 'cu9-idempotent-state-check',
+        });
+      }
+    }
+  }
+
+  return null;
+}
+
+export function planWindowLifecycleAction(
+  goal: string,
+  openWindows: OpenDesktopWindow[],
+  currentWindowTitle?: string
+): ComputerUseProposal | null {
+  const m = goal.trim().match(/^(maximize|minimize|restore|close)\s+(?:the\s+)?(.+?)(?:\s+window)?$/i);
+  if (!m?.[1] || !m?.[2]) return null;
+  const op = m[1].toLowerCase() as 'maximize' | 'minimize' | 'restore' | 'close';
+  const rawTarget = m[2].replace(/[.?!]+$/, '').trim();
+  if (!rawTarget) return null;
+  // Let keyboard-first Escape handle generic dialog/popup/modal dismissal
+  if (op === 'close' && /^(this\s+)?(popup|dialog|modal|menu|alert|banner)$/i.test(rawTarget)) {
+    return null;
+  }
+  const matchedWin = openWindows.find(
+    (w) =>
+      w.title.toLowerCase().includes(rawTarget.toLowerCase()) ||
+      w.processName.toLowerCase().includes(rawTarget.toLowerCase()) ||
+      fuzzyTokenMatchesText(rawTarget, w.title)
+  );
+  const resolvedTitle = matchedWin?.title || rawTarget;
+  return assessComputerUseRisk({
+    action: 'window_action',
+    windowOp: op,
+    windowTitle: resolvedTitle,
+    targetName: resolvedTitle,
+    targetLabel: `${op.charAt(0).toUpperCase() + op.slice(1)} Window: ${resolvedTitle}`,
+    expectedOutcome: `Executes native OS ${op} on "${resolvedTitle}"${currentWindowTitle ? ` (currently "${currentWindowTitle}")` : ''}.`,
+    confidence: 0.96,
+    reasoning: `Uses native Rust Win32/macOS window_action (${op}) on "${resolvedTitle}" instead of hunting for tiny window chrome buttons.`,
+    providerUsed: 'cu9-window-lifecycle',
+  });
+}
+
+export function planUiReadValueAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  windowTitle?: string
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const m = goal.trim().match(/^(?:read|get|extract|inspect)\s+(?:the\s+)?(?:current\s+)?(.+?)(?:\s+(?:value|status|state|field|text))?$/i);
+  if (!m?.[1]) return null;
+  const targetTokens = m[1]
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2 && !['the', 'from', 'value', 'field', 'current', 'text'].includes(w));
+  if (targetTokens.length === 0) return null;
+
+  const scored = indexedUiTree
+    .map((el) => {
+      const hits = targetTokens.filter((w) => fuzzyTokenMatchesText(w, el.name)).length;
+      return { el, score: hits / targetTokens.length };
+    })
+    .filter((x) => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score);
+
+  const winner = scored[0]?.el;
+  if (!winner) return null;
+  const capturedVal = winner.value ?? winner.toggleState ?? undefined;
+  return assessComputerUseRisk({
+    action: 'ui_read_value',
+    targetName: winner.name,
+    controlType: winner.controlType,
+    readValue: capturedVal ? String(capturedVal) : undefined,
+    elementId: winner.id,
+    snappedElement: winner.name,
+    windowTitle,
+    targetLabel: `[#${winner.id}] Read ${winner.name}${capturedVal ? ` ("${capturedVal}")` : ''}`,
+    expectedOutcome: `Reads structured UIA ValuePattern/ToggleState from "${winner.name}".`,
+    confidence: 0.96,
+    reasoning: `Extracts live control value from "${winner.name}" via native ui_read_value without OCR noise.${capturedVal ? ` Snapshot value: "${capturedVal}".` : ''}`,
+    providerUsed: 'cu9-ui-read-value',
+  });
+}
+
+export function planMultiFieldFormBatch(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const trimmed = goal.trim();
+  // Match 2+ assignments like: Host with "vpn.acme.com" and Port with "51820"
+  const pairRegex = /([a-zA-Z][a-zA-Z0-9 _-]{1,30}?)\s+(?:with|to|=|as)?\s*["']([^"']+)["']/gi;
+  const pairs: Array<{ fieldPhrase: string; value: string }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = pairRegex.exec(trimmed)) !== null) {
+    const cleanedField = match[1]
+      .replace(/^(?:fill|enter|set|type|put|input|update|change|and|then|,|\s)+/i, '')
+      .replace(/\b(?:field|box|input|textbox|with|to|as)$/i, '')
+      .trim();
+    const val = match[2];
+    if (cleanedField.length >= 2 && val.length > 0) {
+      pairs.push({ fieldPhrase: cleanedField, value: val });
+    }
+  }
+  if (pairs.length < 2) return null;
+
+  const editableControls = indexedUiTree.filter((el) => {
+    if (el.isEnabled === false) return false;
+    const ct = (el.controlType || '').toLowerCase();
+    return ct === 'edit' || ct === 'combobox';
+  });
+  if (editableControls.length < 2) return null;
+
+  const chainedActions: ComputerUseMicroAction[] = [];
+  const matchedLabels: string[] = [];
+  const usedIds = new Set<number>();
+
+  for (const pair of pairs) {
+    const tokens = pair.fieldPhrase
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 2);
+    if (!tokens.length) continue;
+
+    const best = editableControls
+      .filter((el) => !usedIds.has(el.id))
+      .map((el) => {
+        const hits = tokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+        return { el, score: hits / tokens.length };
+      })
+      .filter((x) => x.score >= 0.5)
+      .sort((a, b) => b.score - a.score)[0]?.el;
+
+    if (!best) return null;
+    usedIds.add(best.id);
+    const prefersPaste = pair.value.length >= 24 || /:\/\/|\\|[^\x20-\x7E]/.test(pair.value);
+    chainedActions.push({
+      type: prefersPaste ? 'paste_text' : 'type',
+      x: best.cx,
+      y: best.cy,
+      text: pair.value,
+      replaceExisting: true,
+      targetName: best.name,
+    });
+    matchedLabels.push(`${best.name}="${pair.value}"`);
+  }
+
+  if (chainedActions.length < 2) return null;
+
+  // Optional trailing submit button ("then click Save" / "and press Apply")
+  const submitMatch = trimmed.match(/(?:then|and)\s+(?:click|press|hit|tap)\s+(?:the\s+)?["']?([a-zA-Z0-9 _-]+?)["']?(?:\s+button)?[.?!]*$/i);
+  if (submitMatch?.[1]) {
+    const btnTokens = submitMatch[1]
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 2);
+    const btn = indexedUiTree.find((el) => {
+      if (el.isEnabled === false || usedIds.has(el.id)) return false;
+      const ct = (el.controlType || '').toLowerCase();
+      if (ct !== 'button' && ct !== 'menuitem' && ct !== 'hyperlink') return false;
+      const hits = btnTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+      return btnTokens.length > 0 && hits / btnTokens.length >= 0.5;
+    });
+    if (btn) {
+      chainedActions.push({
+        type: 'click',
+        x: btn.cx,
+        y: btn.cy,
+        targetName: btn.name,
+      });
+      matchedLabels.push(`Click "${btn.name}"`);
+    }
+  }
+
+  return assessComputerUseRisk({
+    action: 'batch',
+    chainedActions,
+    displayBounds,
+    windowTitle,
+    targetLabel: `Atomic Form Fill (${matchedLabels.join(' -> ')})`,
+    expectedOutcome: `Fills ${pairs.length} form field(s) cleanly in a single atomic batch${chainedActions.length > pairs.length ? ' and submits the form' : ''}.`,
+    confidence: 0.96,
+    reasoning: `Resolved ${pairs.length} editable UIA fields in one atomic Computer-Use 9.0 form batch: ${matchedLabels.join(', ')}.`,
+    providerUsed: 'cu9-form-batcher',
+  });
+}
+
+export function resolveDropdownSelectTarget(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const m = goal.trim().match(
+    /^(?:select|choose|pick|set)\s+["']([^"']+)["']\s+(?:from|in|under|on)\s+(?:the\s+)?(.+?)(?:\s+(?:dropdown|combobox|combo\s*box|menu|list|selector|picker))?[.?!]*$/i
+  );
+  if (!m?.[1] || !m?.[2]) return null;
+  const optionValue = m[1].trim();
+  const targetTokens = m[2]
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2 && !['the', 'dropdown', 'combobox', 'menu', 'list'].includes(w));
+  if (!optionValue || targetTokens.length === 0) return null;
+
+  const candidates = indexedUiTree
+    .filter((el) => {
+      if (el.isEnabled === false) return false;
+      const ct = (el.controlType || '').toLowerCase();
+      return ct === 'combobox' || ct === 'listbox' || ct === 'button' || ct === 'menuitem' || ct === 'splitbutton';
+    })
+    .map((el) => {
+      const ct = (el.controlType || '').toLowerCase();
+      const hits = targetTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+      const base = hits / targetTokens.length;
+      const comboBoost = ct === 'combobox' || ct === 'listbox' ? 1.4 : 0.9;
+      return { el, score: base * comboBoost };
+    })
+    .filter((x) => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score);
+
+  const winner = candidates[0]?.el;
+  if (!winner) return null;
+
+  return assessComputerUseRisk({
+    action: 'ui_select',
+    targetName: winner.name,
+    optionValue,
+    controlType: winner.controlType,
+    x: winner.cx,
+    y: winner.cy,
+    displayBounds,
+    elementId: winner.id,
+    snappedElement: winner.name,
+    windowTitle,
+    targetLabel: `[#${winner.id}] ${winner.name} -> "${optionValue}" (Native ui_select)`,
+    expectedOutcome: `Expands "${winner.name}" via UIA ExpandCollapsePattern and selects "${optionValue}".`,
+    confidence: 0.97,
+    reasoning: `Uses native Rust ui_select primitive on ComboBox "${winner.name}" to choose "${optionValue}" reliably without brittle popup coordinates.`,
+    providerUsed: 'cu9-dropdown-select',
+  });
+}
+
 export function splitCompoundGoal(goal: string): string[] {
   const trimmed = goal.trim();
   if (!trimmed) return [];
@@ -1299,6 +1663,18 @@ export async function proposeComputerUseStep(
   const openWindows = Array.isArray(params.openWindows) ? params.openWindows : [];
   const failedTargets = Array.isArray(params.failedTargets) ? params.failedTargets : [];
   const displayBounds = params.displayBounds;
+
+  // Computer-Use 9.0 — Stage 0.1: Safety-first Blocking Popup & Multi-Field Atomic Form Auto-Batcher
+  if (indexedUiTree.length > 0 && stepHistory.length === 0 && !stuck.isStuck) {
+    const prePopup = detectBlockingPopup(params.goal, params.windowTitle, indexedUiTree, displayBounds);
+    if (prePopup) {
+      return prePopup;
+    }
+    const formBatch = planMultiFieldFormBatch(params.goal, indexedUiTree, displayBounds, params.windowTitle);
+    if (formBatch) {
+      return formBatch;
+    }
+  }
 
   // Computer-Use 7.0: Compound Multi-Clause Goal Sequencer ("Type X into Box, then click Connect")
   const clauses = splitCompoundGoal(params.goal);
@@ -1423,6 +1799,30 @@ export async function proposeComputerUseStep(
     });
   }
 
+  // Computer-Use 9.0 — Stage 0.35: Idempotent Toggle & Value State Check (never flip already-ON switch to OFF)
+  if (indexedUiTree.length > 0 && !stuck.isStuck) {
+    const alreadyDone = checkIdempotentAlreadySatisfied(activeGoal, indexedUiTree, params.windowTitle);
+    if (alreadyDone) {
+      return { ...alreadyDone, ...clauseMeta };
+    }
+  }
+
+  // Computer-Use 9.0 — Stage 0.4: Native Window Lifecycle Action ("Maximize Outlook", "Restore Chrome")
+  if (!stuck.isStuck && !stepHistory.some((s) => s.action === 'window_action')) {
+    const winLifecycle = planWindowLifecycleAction(activeGoal, openWindows, params.windowTitle);
+    if (winLifecycle) {
+      return { ...winLifecycle, ...clauseMeta };
+    }
+  }
+
+  // Computer-Use 9.0 — Stage 0.45: Structured UIA Value Read-Back ("Read IPv4 Address")
+  if (indexedUiTree.length > 0 && !stuck.isStuck && !stepHistory.some((s) => s.action === 'ui_read_value')) {
+    const readValAction = planUiReadValueAction(activeGoal, indexedUiTree, params.windowTitle);
+    if (readValAction) {
+      return { ...readValAction, ...clauseMeta };
+    }
+  }
+
   // Computer-Use 5.0 — Stage 0.5: Multi-Window Awareness & Background Window Auto-Focus
   if (openWindows.length > 0 && !stuck.isStuck) {
     const goalLower = params.goal.toLowerCase();
@@ -1493,6 +1893,21 @@ export async function proposeComputerUseStep(
     }
     return [w];
   });
+
+  // Computer-Use 9.0 — Stage 0.85: Native Dropdown / ComboBox Selector ("Select 'High Performance' from Power Plan dropdown")
+  if (indexedUiTree.length > 0 && !stuck.isStuck) {
+    const dropdownAction = resolveDropdownSelectTarget(activeGoal, indexedUiTree, displayBounds, params.windowTitle);
+    if (dropdownAction) {
+      const alreadySelected = stepHistory.some(
+        (s) =>
+          s.action === 'ui_select' &&
+          (s.targetLabel || '').toLowerCase().includes((dropdownAction.targetName || '').toLowerCase())
+      );
+      if (!alreadySelected) {
+        return { ...dropdownAction, ...clauseMeta };
+      }
+    }
+  }
 
   // Computer-Use 8.0 — Stage 0.9: Spatial Relative-Anchor Disambiguation ("Click Toggle next to Bluetooth")
   if (indexedUiTree.length > 0) {
