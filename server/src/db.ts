@@ -97,6 +97,10 @@ export function createDatabase(dbPath: string): DatabaseSync {
       mitigation_command TEXT,
       ai_verification_status TEXT,
       ai_verification_note TEXT,
+      resolved_by TEXT,
+      fix_mode TEXT,
+      verification_proof_json TEXT,
+      resolved_at TEXT,
       sla_deadline TEXT,
       logs_json TEXT NOT NULL DEFAULT '[]',
       attachments_json TEXT NOT NULL DEFAULT '[]',
@@ -190,6 +194,21 @@ export function createDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_commands_device ON device_commands(device_id, status);
     CREATE INDEX IF NOT EXISTS idx_cu_steps_org ON computer_use_steps(organization_id, created_at);
   `);
+
+  // Safe idempotent column migrations for existing FixDesk SQLite databases
+  const ticketColRows = db.prepare('PRAGMA table_info(tickets)').all() as Array<{ name: string }>;
+  const existingTicketCols = new Set(ticketColRows.map((c) => c.name));
+  const ticketMigrations: Array<[string, string]> = [
+    ['resolved_by', 'ALTER TABLE tickets ADD COLUMN resolved_by TEXT'],
+    ['fix_mode', 'ALTER TABLE tickets ADD COLUMN fix_mode TEXT'],
+    ['verification_proof_json', 'ALTER TABLE tickets ADD COLUMN verification_proof_json TEXT'],
+    ['resolved_at', 'ALTER TABLE tickets ADD COLUMN resolved_at TEXT'],
+  ];
+  for (const [col, sql] of ticketMigrations) {
+    if (!existingTicketCols.has(col)) {
+      db.exec(sql);
+    }
+  }
 
   return db;
 }

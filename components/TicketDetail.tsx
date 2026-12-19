@@ -44,6 +44,9 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
   const [isRequesting, setIsRequesting] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isAutoResolving, setIsAutoResolving] = useState(false);
+  const [isRunningTicketToFix, setIsRunningTicketToFix] = useState(false);
+  const [checkedGuideStepIds, setCheckedGuideStepIds] = useState<string[]>([]);
+  const [isCompletingGuide, setIsCompletingGuide] = useState(false);
   const [isVerifyingAi, setIsVerifyingAi] = useState(false);
   const [isSyncingChannels, setIsSyncingChannels] = useState(false);
   const [liveViewers, setLiveViewers] = useState<Array<{ userId: string; userName: string }>>([]);
@@ -466,6 +469,40 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
     createdAt,
   } = ticket;
 
+  const handleRunTicketToFix = async (mode: 'auto_fix' | 'guide_user' | 'escalate_human') => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    setIsRunningTicketToFix(true);
+    try {
+      const res = await client.runTicketToFix(ticket.id, { preferredMode: mode });
+      setTicket(res.ticket);
+      onUpdate?.(res.ticket);
+      addToast(res.summary, res.resolved ? 'success' : 'info');
+    } catch (err) {
+      addToast(`Ticket-to-Fix failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setIsRunningTicketToFix(false);
+    }
+  };
+
+  const handleCompleteGuidedFix = async () => {
+    const client = getActiveApiClient();
+    if (!client) return;
+    setIsCompletingGuide(true);
+    try {
+      const res = await client.completeGuidedTicketFix(ticket.id, {
+        completedStepIds: checkedGuideStepIds,
+      });
+      setTicket(res.ticket);
+      onUpdate?.(res.ticket);
+      addToast('Ticket resolved via FixDesk AI Guided Walkthrough (ai_guided)', 'success');
+    } catch (err) {
+      addToast(`Could not complete guided fix: ${(err as Error).message}`, 'error');
+    } finally {
+      setIsCompletingGuide(false);
+    }
+  };
+
   const isOpen =
     status !== TicketStatus.RESOLVED &&
     status !== TicketStatus.AI_RESOLVED &&
@@ -494,6 +531,15 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
             <span className={`w-1.5 h-1.5 rounded-full ${STATUS_DOT[status] || 'bg-[#A1A1AA]'}`} />
             {status}
           </span>
+          {ticket.resolvedBy && (
+            <span className="px-2 py-0.5 rounded font-mono text-[10px] border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#111113] dark:text-[#F4F4F5]">
+              {ticket.resolvedBy === 'ai_autonomous'
+                ? 'RESOLVED BY: AI AUTONOMOUS'
+                : ticket.resolvedBy === 'ai_guided'
+                ? 'RESOLVED BY: AI GUIDED'
+                : 'RESOLVED BY: HUMAN ENGINEER'}
+            </span>
+          )}
         </div>
       </div>
 
@@ -520,6 +566,114 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
                 <p className="text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">
                   {summary}
                 </p>
+              </div>
+            )}
+
+            {/* Closed-Loop Ticket-to-Fix Controls & Interactive AI Guide */}
+            {isOpen && getActiveApiClient() && (
+              <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Closed-Loop Ticket-to-Fix Engine
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isRunningTicketToFix}
+                      onClick={() => void handleRunTicketToFix('auto_fix')}
+                      className="px-2.5 py-1 rounded bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-[11px] font-medium hover:opacity-90 disabled:opacity-40"
+                    >
+                      {isRunningTicketToFix ? 'Running...' : 'Fix with AI'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunningTicketToFix}
+                      onClick={() => void handleRunTicketToFix('guide_user')}
+                      className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5] hover:bg-[#F4F3EF] dark:hover:bg-[#1D1D21] disabled:opacity-40"
+                    >
+                      Guide Step-by-Step
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunningTicketToFix}
+                      onClick={() => void handleRunTicketToFix('escalate_human')}
+                      className="px-2.5 py-1 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#111113] dark:hover:text-white disabled:opacity-40"
+                    >
+                      Escalate to Human IT
+                    </button>
+                  </div>
+                </div>
+
+                {ticket.verificationProof?.guideSteps && ticket.verificationProof.guideSteps.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-[#E6E5E0] dark:border-[#26262B]">
+                    <div className="text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5]">
+                      Interactive AI Fix Guide ({ticket.verificationProof.guideSteps.length} steps)
+                    </div>
+                    <div className="space-y-1.5">
+                      {ticket.verificationProof.guideSteps.map((step) => {
+                        const checked = Boolean(step.completed) || checkedGuideStepIds.includes(step.id);
+                        return (
+                          <label
+                            key={step.id}
+                            className="flex items-start gap-2.5 p-2 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setCheckedGuideStepIds((prev) =>
+                                  prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]
+                                )
+                              }
+                              className="mt-0.5"
+                            />
+                            <div className="text-xs space-y-0.5">
+                              <div className="font-medium text-[#111113] dark:text-[#F4F4F5]">
+                                {step.stepNumber}. {step.title}
+                              </div>
+                              <div className="text-[#52525B] dark:text-[#A1A1AA]">{step.instruction}</div>
+                              <div className="text-[10px] font-mono text-[#71717A]">Check: {step.checkpoint}</div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCompletingGuide}
+                      onClick={() => void handleCompleteGuidedFix()}
+                      className="px-3 py-1.5 rounded bg-emerald-700 text-white text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                    >
+                      {isCompletingGuide ? 'Resolving...' : 'Confirm Issue Fixed (AI Guided)'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {ticket.verificationProof && (
+              <div className="p-4 rounded-md border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                    Verified Before / After Proof ({ticket.verificationProof.verifiedBy})
+                  </span>
+                  {ticket.verificationProof.playbookId && (
+                    <span className="text-[10px] font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                      Playbook: {ticket.verificationProof.playbookId}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[#52525B] dark:text-[#A1A1AA]">
+                  <strong className="text-[#111113] dark:text-white">Before:</strong> {ticket.verificationProof.beforeState}
+                </div>
+                <div className="text-[#52525B] dark:text-[#A1A1AA]">
+                  <strong className="text-[#111113] dark:text-white">After:</strong> {ticket.verificationProof.afterState}
+                </div>
+                {ticket.verificationProof.compiledRecipeName && (
+                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                    Learned Org Recipe: {ticket.verificationProof.compiledRecipeName}
+                  </div>
+                )}
               </div>
             )}
 

@@ -45,6 +45,32 @@ export interface Ticket {
   slaStatus?: 'Met' | 'Breached' | 'Warning';
   aiVerificationStatus?: 'pending' | 'verified' | 'reopened';
   aiVerificationNote?: string;
+  resolvedBy?: 'ai_autonomous' | 'ai_guided' | 'human_engineer';
+  fixMode?: 'auto_fix' | 'guide_user' | 'escalate_human';
+  resolvedAt?: string;
+  verificationProof?: {
+    beforeState: string;
+    afterState: string;
+    verifiedBy: 'uia-diff' | 'playbook-telemetry' | 'guided-checklist' | 'human-engineer' | 'kb-resolution';
+    verifiedAt?: string;
+    playbookId?: string;
+    queuedCommandIds?: string[];
+    computerUseSteps?: Array<{
+      step: number;
+      action: string;
+      targetLabel?: string;
+      status?: string;
+    }>;
+    guideSteps?: Array<{
+      id: string;
+      stepNumber: number;
+      title: string;
+      instruction: string;
+      checkpoint: string;
+      completed?: boolean;
+    }>;
+    compiledRecipeName?: string;
+  };
 }
 
 export interface CustomFieldDefinition {

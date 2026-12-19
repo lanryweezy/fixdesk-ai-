@@ -373,6 +373,54 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
 
+      {/* AI vs. Human Live Resolution Scoreboard */}
+      {aiMetrics && (aiMetrics.totalResolvedCount ?? 0) > 0 && (
+        <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+              AI vs. Human Resolution Scoreboard
+            </div>
+            <div className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
+              Verified autonomous + AI-guided ticket resolutions compared against human IT engineers.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-5 text-xs font-mono tabular-nums">
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">AI Autonomous</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                {aiMetrics.aiAutonomousCount ?? 0}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">AI Guided</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                {aiMetrics.aiGuidedCount ?? 0}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">Human IT</span>
+              <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                {aiMetrics.humanResolvedCount ?? 0}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#71717A] block text-[10px] uppercase">AI vs. Human</span>
+              <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                {aiMetrics.aiSharePercent ?? 0}% / {aiMetrics.humanSharePercent ?? 0}%
+              </span>
+            </div>
+            {aiMetrics.avgAiResolutionSec !== null && aiMetrics.avgAiResolutionSec !== undefined && (
+              <div>
+                <span className="text-[#71717A] block text-[10px] uppercase">Avg AI Fix</span>
+                <span className="text-sm font-semibold text-[#111113] dark:text-white">
+                  {aiMetrics.avgAiResolutionSec}s
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Joined 4-Column KPI Strip */}
       <div className="rounded-lg border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x-0 sm:divide-x divide-[#E6E5E0] dark:divide-[#26262B]">
         <div className="p-5">

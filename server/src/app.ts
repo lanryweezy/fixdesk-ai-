@@ -55,6 +55,11 @@ import {
   runDecisionClassifierBenchmark,
 } from './decisionEngine';
 import {
+  completeGuidedTicketFix,
+  computeAiVsHumanMetrics,
+  runClosedLoopTicketToFix,
+} from './ticketToFixEngine';
+import {
   buildOidcAuthorizeUrl,
   discoverOidcMetadata,
   ensureSsoAndScimTables,
@@ -418,6 +423,17 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       mitigationCommand: row.mitigation_command || undefined,
       aiVerificationStatus: row.ai_verification_status || undefined,
       aiVerificationNote: row.ai_verification_note || undefined,
+      resolvedBy: row.resolved_by || undefined,
+      fixMode: row.fix_mode || undefined,
+      resolvedAt: row.resolved_at || undefined,
+      verificationProof: (() => {
+        if (!row.verification_proof_json) return undefined;
+        try {
+          return JSON.parse(row.verification_proof_json);
+        } catch {
+          return undefined;
+        }
+      })(),
       slaDeadline: row.sla_deadline || undefined,
       slaStatus: computeSlaStatus(row.sla_deadline, row.status),
       logs: JSON.parse(row.logs_json || '[]'),
@@ -1155,6 +1171,128 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     res.status(201).json(created);
   });
 
+  // Closed-Loop Ticket-to-Fix Engine: Create Ticket -> Auto-Fix / Guide User / Escalate -> Resolve with Verified Proof
+  app.post('/api/tickets/report-and-fix', requireAuth, async (req, res) => {
+    const { title, description, category, priority, deviceId, preferredMode, channel, stages } = req.body || {};
+    if (!title?.trim() || !description?.trim()) {
+      res.status(400).json({ error: 'Title and description are required.' });
+      return;
+    }
+    const orgId = req.auth!.orgId;
+    try {
+      const result = await runClosedLoopTicketToFix(db, orgId, getOrgAiConfig(orgId), {
+        title: String(title),
+        description: String(description),
+        category: typeof category === 'string' ? category : undefined,
+        priority,
+        deviceId: typeof deviceId === 'string' ? deviceId : undefined,
+        channel: typeof channel === 'string' ? (channel as any) : 'portal',
+        preferredMode:
+          preferredMode === 'auto_fix' ||
+          preferredMode === 'guide_user' ||
+          preferredMode === 'escalate_human' ||
+          preferredMode === 'auto'
+            ? preferredMode
+            : 'auto',
+        reporterId: req.auth!.sub,
+        reporterName: req.auth!.name,
+        stages: Array.isArray(stages) ? stages : undefined,
+      });
+      const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(result.ticketId);
+      const ticket = mapTicketRow(row, req.auth!.role !== 'end_user');
+      realtime.broadcastToOrg(orgId, 'ticket:created', ticket, ['technician', 'org_admin']);
+      writeAudit(
+        orgId,
+        req.auth!.name,
+        'TICKET_TO_FIX_RUN',
+        result.ticketId,
+        'Success',
+        `mode=${result.modeChosen}, resolvedBy=${result.resolvedBy || 'pending'}`
+      );
+      res.status(201).json({ ...result, ticket });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Closed-loop ticket-to-fix failed' });
+    }
+  });
+
+  app.post('/api/tickets/:id/run-ticket-to-fix', requireAuth, async (req, res) => {
+    const orgId = req.auth!.orgId;
+    const existing = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    if (req.auth!.role === 'end_user' && existing.reporter_id && existing.reporter_id !== req.auth!.sub) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    const { preferredMode, deviceId, stages } = req.body || {};
+    try {
+      const result = await runClosedLoopTicketToFix(db, orgId, getOrgAiConfig(orgId), {
+        existingTicketId: existing.id,
+        title: existing.title,
+        description: existing.description,
+        category: existing.category,
+        priority: existing.priority,
+        deviceId: typeof deviceId === 'string' ? deviceId : existing.device_id || undefined,
+        preferredMode:
+          preferredMode === 'auto_fix' ||
+          preferredMode === 'guide_user' ||
+          preferredMode === 'escalate_human' ||
+          preferredMode === 'auto'
+            ? preferredMode
+            : 'auto',
+        reporterId: existing.reporter_id || req.auth!.sub,
+        reporterName: existing.reporter_name || req.auth!.name,
+        stages: Array.isArray(stages) ? stages : undefined,
+      });
+      const row = db.prepare('SELECT * FROM tickets WHERE id = ?').get(existing.id);
+      const ticket = mapTicketRow(row, req.auth!.role !== 'end_user');
+      realtime.broadcastToOrg(orgId, 'ticket:updated', ticket);
+      res.json({ ...result, ticket });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Ticket-to-fix execution failed' });
+    }
+  });
+
+  app.post('/api/tickets/:id/complete-guided-fix', requireAuth, (req, res) => {
+    const orgId = req.auth!.orgId;
+    const existing = db
+      .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, orgId) as any;
+    if (!existing) {
+      res.status(404).json({ error: 'Ticket not found' });
+      return;
+    }
+    if (req.auth!.role === 'end_user' && existing.reporter_id && existing.reporter_id !== req.auth!.sub) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    const { completedStepIds, note } = req.body || {};
+    const outcome = completeGuidedTicketFix(
+      db,
+      orgId,
+      existing.id,
+      req.auth!.sub,
+      req.auth!.name,
+      Array.isArray(completedStepIds) ? completedStepIds : undefined,
+      typeof note === 'string' ? note : undefined
+    );
+    if (!outcome.ok) {
+      res.status(400).json({ error: outcome.error || 'Could not complete guided fix' });
+      return;
+    }
+    writeAudit(orgId, req.auth!.name, 'AI_GUIDED_FIX_RESOLVED', existing.id, 'Success');
+    const updated = mapTicketRow(
+      db.prepare('SELECT * FROM tickets WHERE id = ?').get(existing.id),
+      req.auth!.role !== 'end_user'
+    );
+    realtime.broadcastToOrg(orgId, 'ticket:updated', updated);
+    res.json({ ok: true, resolvedBy: 'ai_guided', proof: outcome.proof, ticket: updated });
+  });
+
   app.get('/api/tickets/:id', requireAuth, (req, res) => {
     const row = db
       .prepare('SELECT * FROM tickets WHERE id = ? AND organization_id = ?')
@@ -1189,9 +1327,23 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
     const nextResolution = resolution !== undefined ? resolution : existing.resolution;
     const nextLogs = logs !== undefined ? JSON.stringify(logs) : existing.logs_json;
 
+    const isHumanResolving = nextStatus === 'Resolved' && existing.status !== 'Resolved';
+    const nextResolvedBy = isHumanResolving ? 'human_engineer' : existing.resolved_by;
+    const nextResolvedAt = isHumanResolving ? now : existing.resolved_at;
+    const nextProofJson =
+      isHumanResolving && !existing.verification_proof_json
+        ? JSON.stringify({
+            beforeState: `Reported issue "${existing.title}"`,
+            afterState: nextResolution || `Resolved by human IT engineer ${req.auth!.name}`,
+            verifiedBy: 'human-engineer',
+            verifiedAt: now,
+          })
+        : existing.verification_proof_json;
+
     db.prepare(
       `UPDATE tickets
-       SET status = ?, priority = ?, assigned_to_name = ?, assigned_to_id = ?, resolution = ?, logs_json = ?, updated_at = ?
+       SET status = ?, priority = ?, assigned_to_name = ?, assigned_to_id = ?, resolution = ?, logs_json = ?,
+           resolved_by = ?, resolved_at = ?, verification_proof_json = ?, updated_at = ?
        WHERE id = ? AND organization_id = ?`
     ).run(
       nextStatus,
@@ -1200,6 +1352,9 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       nextAssignedId,
       nextResolution,
       nextLogs,
+      nextResolvedBy,
+      nextResolvedAt,
+      nextProofJson,
       now,
       existing.id,
       orgId
@@ -1341,8 +1496,8 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
 
     if (outcome.resolved) {
       db.prepare(
-        "UPDATE tickets SET status = 'AI Resolved', resolution = ?, ai_verification_status = 'pending', updated_at = ? WHERE id = ?"
-      ).run(outcome.responseMessage, now, ticketRow.id);
+        "UPDATE tickets SET status = 'AI Resolved', resolution = ?, resolved_by = 'ai_autonomous', fix_mode = 'auto_fix', ai_verification_status = 'pending', resolved_at = ?, updated_at = ? WHERE id = ?"
+      ).run(outcome.responseMessage, now, now, ticketRow.id);
       db.prepare(
         `INSERT INTO ticket_activities (id, ticket_id, organization_id, type, message, user_name, is_internal, created_at)
          VALUES (?, ?, ?, 'resolution', ?, 'FixDesk AI', 0, ?)`
@@ -1482,33 +1637,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
   });
 
   app.get('/api/org/ai-metrics', requireAuth, (req, res) => {
-    const orgId = req.auth!.orgId;
-    const rows = db
-      .prepare(
-        "SELECT status, ai_verification_status FROM tickets WHERE organization_id = ? AND (status IN ('AI Resolved', 'Self-Healed') OR ai_verification_status IS NOT NULL)"
-      )
-      .all(orgId) as Array<{ status: string; ai_verification_status: string | null }>;
-
-    const verifiedCount = rows.filter((r) => r.ai_verification_status === 'verified').length;
-    const reopenedCount = rows.filter((r) => r.ai_verification_status === 'reopened').length;
-    const aiResolvedCount = rows.filter(
-      (r) => r.status === 'AI Resolved' || r.status === 'Self-Healed'
-    ).length;
-    const pendingCount = Math.max(0, aiResolvedCount - verifiedCount);
-    const totalDecided = verifiedCount + reopenedCount;
-    const verifiedAccuracyPercent =
-      totalDecided > 0 ? Math.round((verifiedCount / totalDecided) * 100) : null;
-    const reopenRatePercent =
-      totalDecided > 0 ? Math.round((reopenedCount / totalDecided) * 100) : 0;
-
-    res.json({
-      aiResolvedCount,
-      verifiedCount,
-      reopenedCount,
-      pendingCount,
-      verifiedAccuracyPercent,
-      reopenRatePercent,
-    });
+    res.json(computeAiVsHumanMetrics(db, req.auth!.orgId));
   });
 
   // Two-Way Microsoft Teams & Skype Bot Framework Endpoint

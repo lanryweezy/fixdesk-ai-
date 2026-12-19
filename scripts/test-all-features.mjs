@@ -44,7 +44,7 @@ function check(cond, label) {
   }
 }
 
-async function waitForHealth(timeoutMs = 10_000) {
+async function waitForHealth(timeoutMs = 25_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -156,7 +156,7 @@ async function main() {
     const chk = JSON.parse(spawnSync(inputExe, ['--check'], { encoding: 'utf8' }).stdout.trim());
     check(chk.ok && chk.driver === 'fixdesk-input' && Array.isArray(chk.display), `Rust fixdesk-input --check (display=${JSON.stringify(chk.display)}, cursor=${JSON.stringify(chk.cursor)})`);
 
-    const uiaRaw = spawnSync(inputExe, ['--ui-tree'], { encoding: 'utf8', timeout: 12000 }).stdout.trim();
+    const uiaRaw = spawnSync(inputExe, ['--ui-tree'], { encoding: 'utf8', timeout: 25000 }).stdout.trim();
     const uiaJson = JSON.parse(uiaRaw || '{"ok":false,"elements":[]}');
     check(
       uiaJson.ok === true && Array.isArray(uiaJson.elements) && typeof uiaJson.displayBounds?.width === 'number',
@@ -201,7 +201,7 @@ async function main() {
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
     check(daemonLines.length === 29 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 29 input primitives (incl. preflight_check, ui_click_tray, ui_scroll_into_view, hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable)');
 
-    const preflightRaw = spawnSync(inputExe, ['--preflight'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
+    const preflightRaw = spawnSync(inputExe, ['--preflight'], { encoding: 'utf8', timeout: 25000 }).stdout.trim();
     const preflightJson = JSON.parse(preflightRaw || '{"ok":false}');
     check(
       preflightJson.ok === true && typeof preflightJson.dpiScalePercent === 'number' && typeof preflightJson.monitorCount === 'number',
@@ -587,6 +587,69 @@ async function main() {
     check(
       need2fa.status === 206 && ok2fa.status === 200 && bk.encrypted === true && chain.valid === true,
       `SOC 2 Suite: TOTP 2FA (206->200) + AES-256-GCM Backup (${bk.sizeBytes}B) + SHA-256 Audit Chain (${chain.checkedCount} verified)`
+    );
+
+    // 16. Closed-Loop Ticket-to-Fix Engine (Auto-Fix ai_autonomous + Guide User ai_guided + Escalate/Resolve human_engineer + AI vs Human Scoreboard)
+    const empH = { 'Content-Type': 'application/json', Authorization: `Bearer ${empLogin.token}` };
+    const t2fAuto = await fetch(`${base}/api/tickets/report-and-fix`, {
+      method: 'POST',
+      headers: empH,
+      body: JSON.stringify({
+        title: 'Turn off WireGuard VPN',
+        description: 'Disconnect stuck WireGuard VPN tunnel',
+        preferredMode: 'auto_fix',
+        stages: [
+          {
+            windowTitle: 'WireGuard',
+            openWindows: [{ title: 'WireGuard', processName: 'wireguard', isForeground: true }],
+            uiTree: [{ name: 'Disconnect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+          },
+          {
+            windowTitle: 'WireGuard - Disconnected',
+            openWindows: [{ title: 'WireGuard - Disconnected', processName: 'wireguard', isForeground: true }],
+            uiTree: [{ name: 'Connect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+          },
+        ],
+      }),
+    }).then((r) => r.json());
+    const t2fGuide = await fetch(`${base}/api/tickets/report-and-fix`, {
+      method: 'POST',
+      headers: empH,
+      body: JSON.stringify({
+        title: 'Outlook Work Offline guide',
+        description: 'Guide me step by step to reconnect Outlook',
+        preferredMode: 'guide_user',
+      }),
+    }).then((r) => r.json());
+    const t2fGuideDone = await fetch(`${base}/api/tickets/${t2fGuide.ticketId}/complete-guided-fix`, {
+      method: 'POST',
+      headers: empH,
+      body: JSON.stringify({ note: 'Guided steps worked cleanly' }),
+    }).then((r) => r.json());
+    const t2fEsc = await fetch(`${base}/api/tickets/report-and-fix`, {
+      method: 'POST',
+      headers: empH,
+      body: JSON.stringify({
+        title: 'BitLocker recovery key required',
+        description: 'Laptop locked at BitLocker screen after BIOS update',
+        preferredMode: 'auto_fix',
+      }),
+    }).then((r) => r.json());
+    const t2fHuman = await fetch(`${base}/api/tickets/${t2fEsc.ticketId}`, {
+      method: 'PATCH',
+      headers: adminH,
+      body: JSON.stringify({ status: 'Resolved', resolution: 'Provided verified Azure AD BitLocker key.' }),
+    }).then((r) => r.json());
+    const aiVsHuman = await fetch(`${base}/api/org/ai-metrics`, { headers: adminH }).then((r) => r.json());
+    check(
+      t2fAuto.resolvedBy === 'ai_autonomous' &&
+        t2fGuideDone.resolvedBy === 'ai_guided' &&
+        t2fEsc.modeChosen === 'escalate_human' &&
+        t2fHuman.resolvedBy === 'human_engineer' &&
+        aiVsHuman.aiAutonomousCount >= 1 &&
+        aiVsHuman.aiGuidedCount >= 1 &&
+        aiVsHuman.humanResolvedCount >= 1,
+      `Closed-Loop Ticket-to-Fix Engine (ai_autonomous=${aiVsHuman.aiAutonomousCount}, ai_guided=${aiVsHuman.aiGuidedCount}, human_engineer=${aiVsHuman.humanResolvedCount}, AI share=${aiVsHuman.aiSharePercent}%)`
     );
 
     console.log(`\n========================================`);

@@ -89,6 +89,15 @@ export interface LicenseStatus {
 
 export interface AiResolutionMetrics {
   aiResolvedCount: number;
+  aiAutonomousCount?: number;
+  aiGuidedCount?: number;
+  humanResolvedCount?: number;
+  aiTotalResolvedCount?: number;
+  totalResolvedCount?: number;
+  aiSharePercent?: number;
+  humanSharePercent?: number;
+  avgAiResolutionSec?: number | null;
+  avgHumanResolutionSec?: number | null;
   verifiedCount: number;
   reopenedCount: number;
   pendingCount: number;
@@ -415,6 +424,78 @@ export class FixDeskApiClient {
   }
 
   // Devices
+  reportAndFixTicket(payload: {
+    title: string;
+    description: string;
+    category?: string;
+    priority?: 'Low' | 'Medium' | 'High';
+    deviceId?: string;
+    preferredMode?: 'auto' | 'auto_fix' | 'guide_user' | 'escalate_human';
+    stages?: Array<any>;
+  }) {
+    return this.request<{
+      ticketId: string;
+      createdNewTicket: boolean;
+      modeChosen: 'auto_fix' | 'guide_user' | 'escalate_human';
+      resolved: boolean;
+      resolvedBy: 'ai_autonomous' | 'ai_guided' | 'human_engineer' | null;
+      decision: any;
+      summary: string;
+      guideSteps: Array<{
+        id: string;
+        stepNumber: number;
+        title: string;
+        instruction: string;
+        checkpoint: string;
+        completed?: boolean;
+      }>;
+      verificationProof: any;
+      assignedTechnician: string | null;
+      queuedCommandIds: string[];
+      ticket: Ticket;
+    }>('/api/tickets/report-and-fix', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  runTicketToFix(
+    ticketId: string,
+    payload: {
+      preferredMode?: 'auto' | 'auto_fix' | 'guide_user' | 'escalate_human';
+      deviceId?: string;
+      stages?: Array<any>;
+    }
+  ) {
+    return this.request<{
+      ticketId: string;
+      modeChosen: 'auto_fix' | 'guide_user' | 'escalate_human';
+      resolved: boolean;
+      resolvedBy: 'ai_autonomous' | 'ai_guided' | 'human_engineer' | null;
+      summary: string;
+      guideSteps: any[];
+      verificationProof: any;
+      assignedTechnician: string | null;
+      ticket: Ticket;
+    }>(`/api/tickets/${encodeURIComponent(ticketId)}/run-ticket-to-fix`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  completeGuidedTicketFix(
+    ticketId: string,
+    payload: { completedStepIds?: string[]; note?: string }
+  ) {
+    return this.request<{
+      ok: boolean;
+      resolvedBy: 'ai_guided';
+      proof: any;
+      ticket: Ticket;
+    }>(`/api/tickets/${encodeURIComponent(ticketId)}/complete-guided-fix`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   listDevices() {
     return this.request<ManagedDevice[]>('/api/devices');
   }

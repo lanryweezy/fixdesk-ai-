@@ -237,6 +237,10 @@ export function checkHardEscalationBoundary(text: string): EscalationCheck {
     'stolen laptop',
     'lost laptop',
     'laptop was stolen',
+    'bitlocker',
+    'bitlocker recovery',
+    'recovery key',
+    'bios password',
   ];
   if (securitySignals.some((s) => lower.includes(s))) {
     return {

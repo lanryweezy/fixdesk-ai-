@@ -32,6 +32,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('VPN / Network');
   const [priority, setPriority] = useState<'Low' | 'Medium' | 'High'>('Medium');
+  const [preferredMode, setPreferredMode] = useState<'auto' | 'auto_fix' | 'guide_user' | 'escalate_human'>('auto');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [orgChannels, setOrgChannels] = useState<{
@@ -78,22 +79,47 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     if (!title.trim() || !description.trim() || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      const created = await backend.createTicket({
-        id: `TICK-${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
-        title: title.trim(),
-        description: description.trim(),
-        category,
-        priority,
-        status: TicketStatus.NEW,
-        reportedBy: userName,
-        createdAt: new Date().toISOString(),
-      });
-      setTitle('');
-      setDescription('');
-      setPriority('Medium');
-      addToast(`Ticket ${created.id} logged`, 'success');
-      onRefreshTickets?.();
-      onSelectTicket(created);
+      const client = getActiveApiClient();
+      if (client) {
+        const res = await client.reportAndFixTicket({
+          title: title.trim(),
+          description: description.trim(),
+          category,
+          priority,
+          preferredMode,
+        });
+        setTitle('');
+        setDescription('');
+        setPriority('Medium');
+        setPreferredMode('auto');
+        addToast(
+          res.resolved
+            ? `Ticket ${res.ticketId} resolved autonomously by FixDesk AI (${res.resolvedBy})`
+            : res.modeChosen === 'guide_user'
+            ? `Ticket ${res.ticketId}: ${res.guideSteps.length}-step AI guide ready`
+            : `Ticket ${res.ticketId} escalated to ${res.assignedTechnician || 'IT Engineer'}`,
+          res.resolved ? 'success' : 'info'
+        );
+        onRefreshTickets?.();
+        onSelectTicket(res.ticket);
+      } else {
+        const created = await backend.createTicket({
+          id: `TICK-${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+          title: title.trim(),
+          description: description.trim(),
+          category,
+          priority,
+          status: TicketStatus.NEW,
+          reportedBy: userName,
+          createdAt: new Date().toISOString(),
+        });
+        setTitle('');
+        setDescription('');
+        setPriority('Medium');
+        addToast(`Ticket ${created.id} logged`, 'success');
+        onRefreshTickets?.();
+        onSelectTicket(created);
+      }
     } catch (err) {
       addToast(`Could not submit ticket: ${(err as Error).message}`, 'error');
     } finally {
@@ -186,22 +212,46 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-[#71717A]">Urgency:</span>
-              {(['Low', 'Medium', 'High'] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setPriority(p)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors ${
-                    priority === p
-                      ? 'bg-[#111113] dark:bg-white text-white dark:text-[#09090B] border-[#111113] dark:border-white'
-                      : 'bg-white dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border-[#E6E5E0] dark:border-[#26262B]'
-                  }`}
-                >
-                  {p}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#71717A]">Urgency:</span>
+                {(['Low', 'Medium', 'High'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPriority(p)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
+                      priority === p
+                        ? 'bg-[#111113] dark:bg-white text-white dark:text-[#09090B] border-[#111113] dark:border-white'
+                        : 'bg-white dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border-[#E6E5E0] dark:border-[#26262B]'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#71717A]">Resolution Mode:</span>
+                {([
+                  { id: 'auto', label: 'Smart Auto' },
+                  { id: 'auto_fix', label: 'Fix with AI' },
+                  { id: 'guide_user', label: 'Guide Me' },
+                  { id: 'escalate_human', label: 'Human IT' },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPreferredMode(m.id)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
+                      preferredMode === m.id
+                        ? 'bg-[#111113] dark:bg-white text-white dark:text-[#09090B] border-[#111113] dark:border-white'
+                        : 'bg-white dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border-[#E6E5E0] dark:border-[#26262B]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <button
@@ -209,7 +259,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               disabled={!title.trim() || !description.trim() || isSubmitting}
               className="px-4 py-2 rounded-md bg-[#111113] dark:bg-white text-white dark:text-[#09090B] text-xs font-medium hover:opacity-90 disabled:opacity-40"
             >
-              {isSubmitting ? 'Submitting...' : 'Submit Ticket'}
+              {isSubmitting ? 'Running FixDesk AI...' : 'Submit & Resolve'}
             </button>
           </div>
         </form>
