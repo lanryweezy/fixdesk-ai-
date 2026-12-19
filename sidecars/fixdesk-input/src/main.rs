@@ -562,6 +562,10 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             let _ = read_os_clipboard()?;
             Ok(())
         }
+        "preflight_check" => {
+            let _ = run_os_preflight(enigo);
+            Ok(())
+        }
         "window_action" => {
             let query = action
                 .window_title
@@ -708,7 +712,7 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 return Err(format!("{} requires targetName", action.action_type));
             }
         }
-        "read_clipboard" => {}
+        "read_clipboard" | "preflight_check" => {}
         "window_action" => {
             if action.window_title.is_none() && action.target_name.is_none() {
                 return Err("window_action requires windowTitle or targetName".to_string());
@@ -791,10 +795,103 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
         };
     }
 
+    if action.action_type == "preflight_check" {
+        let info = run_os_preflight(enigo);
+        return ok_value_response(serde_json::to_string(&info).unwrap_or_default());
+    }
+
     match execute_action_inner(enigo, action) {
         Ok(()) => ok_response(),
         Err(msg) => err_response(msg),
     }
+}
+
+fn run_os_preflight(enigo: &Enigo) -> serde_json::Value {
+    let (lw, lh) = enigo.main_display().unwrap_or((1920, 1080));
+    if cfg!(target_os = "windows") {
+        let ps = format!(
+            r#"
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+public class Win32Pre {{
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+}}
+' -ErrorAction SilentlyContinue
+try {{ [Win32Pre]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null }} catch {{}}
+$physW = [Win32Pre]::GetSystemMetrics(0)
+$physH = [Win32Pre]::GetSystemMetrics(1)
+$monitors = [Math]::Max(1, [Win32Pre]::GetSystemMetrics(80))
+$dpiPct = if ({lw} -gt 0 -and $physW -gt 0) {{ [Math]::Round(($physW / {lw}) * 100) }} else {{ 100 }}
+$hwnd = [Win32Pre]::GetForegroundWindow()
+$fgTitle = ''
+$fgProc = ''
+$uipiBlocked = $false
+$agentAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$locked = $false
+if (Get-Process -Name 'LogonUI' -ErrorAction SilentlyContinue) {{ $locked = $true }}
+if ($hwnd -ne [IntPtr]::Zero) {{
+  $pidOut = [uint32]0
+  [Win32Pre]::GetWindowThreadProcessId($hwnd, [ref]$pidOut) | Out-Null
+  if ($pidOut -gt 0) {{
+    try {{
+      $p = Get-Process -Id $pidOut -ErrorAction Stop
+      $fgProc = [string]$p.ProcessName
+      $fgTitle = [string]$p.MainWindowTitle
+      if ($fgProc -eq 'LockApp' -or $fgProc -eq 'LogonUI') {{ $locked = $true }}
+      try {{ $null = $p.MainModule.FileName }} catch {{
+        if (-not $agentAdmin) {{ $uipiBlocked = $true }}
+      }}
+    }} catch {{}}
+  }}
+}}
+$ready = (-not $locked) -and (-not $uipiBlocked)
+$warn = if ($locked) {{ 'Workstation screen is locked; GUI clicks will not reach user desktop.' }} elseif ($uipiBlocked) {{ 'Foreground window is elevated (Administrator) while input driver is non-elevated (UIPI blocked).' }} else {{ '' }}
+[PSCustomObject]@{{
+  ok = $true
+  platform = 'windows'
+  logicalDisplay = @({lw}, {lh})
+  physicalDisplay = @($physW, $physH)
+  dpiScalePercent = [int]$dpiPct
+  monitorCount = [int]$monitors
+  agentElevated = [bool]$agentAdmin
+  sessionLocked = [bool]$locked
+  uipiBlocked = [bool]$uipiBlocked
+  foregroundProcess = $fgProc
+  foregroundTitle = $fgTitle
+  readyForInput = [bool]$ready
+  warning = $warn
+}} | ConvertTo-Json -Compress
+"#
+        );
+        if let Ok(output) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                return val;
+            }
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "platform": std::env::consts::OS,
+        "logicalDisplay": [lw, lh],
+        "physicalDisplay": [lw, lh],
+        "dpiScalePercent": 100,
+        "monitorCount": 1,
+        "agentElevated": false,
+        "sessionLocked": false,
+        "uipiBlocked": false,
+        "foregroundProcess": "",
+        "foregroundTitle": "",
+        "readyForInput": true,
+        "warning": ""
+    })
 }
 
 fn dump_os_ui_tree(display_w: i32, display_h: i32) -> (String, serde_json::Value, Vec<serde_json::Value>) {
@@ -1824,6 +1921,7 @@ fn main() {
     let ui_tree = args.iter().any(|a| a == "--ui-tree");
     let ocr = args.iter().any(|a| a == "--ocr");
     let windows = args.iter().any(|a| a == "--windows");
+    let preflight = args.iter().any(|a| a == "--preflight");
 
     let mut enigo = match Enigo::new(&Settings::default()) {
         Ok(instance) => instance,
@@ -1833,6 +1931,12 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    if preflight {
+        let info = run_os_preflight(&enigo);
+        println!("{}", serde_json::to_string(&info).unwrap_or_default());
+        return;
+    }
 
     if windows {
         let open_windows = list_os_windows();
@@ -2154,6 +2258,10 @@ mod tests {
         )
         .expect("valid ui_click_tray");
         assert!(validate_dry_run(&tray_ok).is_ok());
+
+        let preflight_ok: InputAction = serde_json::from_str(r#"{"type":"preflight_check"}"#)
+            .expect("valid preflight_check");
+        assert!(validate_dry_run(&preflight_ok).is_ok());
 
         assert_eq!(sanitize_clipboard_output("-----BEGIN RSA PRIVATE KEY-----\nabc"), "[REDACTED_PRIVATE_KEY]");
         assert_eq!(sanitize_clipboard_output("sk-live-secret-123456"), "[REDACTED_API_SECRET]");

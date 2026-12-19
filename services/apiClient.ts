@@ -702,6 +702,7 @@ export class FixDeskApiClient {
         | 'ui_scroll_into_view'
         | 'ui_click_tray'
         | 'read_clipboard'
+        | 'preflight_check'
         | 'paste_text'
         | 'wait_for_ui'
         | 'wait_for_screen_stable'
@@ -795,7 +796,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '12.0';
+      version: '13.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;

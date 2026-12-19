@@ -23,6 +23,7 @@ export type ComputerUseActionType =
   | 'ui_scroll_into_view'
   | 'ui_click_tray'
   | 'read_clipboard'
+  | 'preflight_check'
   | 'paste_text'
   | 'wait_for_ui'
   | 'wait_for_screen_stable'
@@ -124,6 +125,17 @@ export interface ComputerUseStepHistoryEntry {
   localDiffPct?: number;
   decision?: 'approved' | 'auto_approved' | 'rejected' | 'aborted';
   reasoning?: string;
+}
+
+export interface DesktopPreflightState {
+  sessionLocked?: boolean;
+  uipiBlocked?: boolean;
+  dpiScalePercent?: number;
+  monitorCount?: number;
+  agentElevated?: boolean;
+  foregroundProcess?: string;
+  foregroundTitle?: string;
+  warning?: string;
 }
 
 export interface DisplayBoundsBox {
@@ -566,6 +578,7 @@ export function assessComputerUseRisk(
       'ui_scroll_into_view',
       'ui_click_tray',
       'read_clipboard',
+      'preflight_check',
       'hover',
       'ui_invoke',
       'ui_toggle',
@@ -1091,14 +1104,23 @@ export interface SavedRecipeMatchInput {
 }
 
 const UI_SYNONYMS: Record<string, string[]> = {
-  disconnect: ['disconnect', 'stop', 'turn off', 'off', 'disable', 'deactivate', 'sign out', 'logout', 'leave'],
-  connect: ['connect', 'start', 'turn on', 'enable', 'activate', 'join', 'reconnect'],
-  login: ['login', 'sign in', 'log in', 'authenticate', 'next', 'continue'],
-  search: ['search', 'find', 'filter', 'query', 'address'],
-  settings: ['settings', 'preferences', 'options', 'configure', 'properties'],
-  save: ['save', 'apply', 'ok', 'confirm', 'submit', 'done'],
-  close: ['close', 'dismiss', 'cancel', 'exit'],
-  restart: ['restart', 'reboot', 'reload', 'refresh', 'reset'],
+  disconnect: [
+    'disconnect', 'stop', 'turn off', 'off', 'disable', 'deactivate', 'sign out', 'logout', 'leave',
+    'deconnecter', 'desconectar', 'trennen', 'arreter', 'detener', 'desactivar', 'desativar',
+  ],
+  connect: [
+    'connect', 'start', 'turn on', 'enable', 'activate', 'join', 'reconnect',
+    'connecter', 'conectar', 'verbinden', 'activer', 'activar', 'ativar', 'demarrer', 'iniciar',
+  ],
+  login: [
+    'login', 'sign in', 'log in', 'authenticate', 'next', 'continue',
+    'connexion', 'suivant', 'siguiente', 'weiter', 'continuar', 'entrar', 'iniciar sesion',
+  ],
+  search: ['search', 'find', 'filter', 'query', 'address', 'rechercher', 'buscar', 'suchen', 'pesquisar'],
+  settings: ['settings', 'preferences', 'options', 'configure', 'properties', 'parametres', 'configuracion', 'einstellungen', 'configuracoes'],
+  save: ['save', 'apply', 'ok', 'confirm', 'submit', 'done', 'enregistrer', 'appliquer', 'guardar', 'aplicar', 'speichern', 'salvar'],
+  close: ['close', 'dismiss', 'cancel', 'exit', 'fermer', 'annuler', 'cerrar', 'cancelar', 'schliessen', 'abbrechen', 'fechar'],
+  restart: ['restart', 'reboot', 'reload', 'refresh', 'reset', 'redemarrer', 'reiniciar', 'neustarten', 'actualiser', 'actualizar'],
 };
 
 const INTERACTIVE_CONTROL_TYPES = new Set([
@@ -1169,9 +1191,16 @@ export function levenshteinDistance(a: string, b: string): number {
   return prev[b.length];
 }
 
+export function normalizeUiText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 export function fuzzyTokenMatchesText(token: string, targetText: string): boolean {
-  const t = token.toLowerCase();
-  const haystack = targetText.toLowerCase();
+  const t = normalizeUiText(token);
+  const haystack = normalizeUiText(targetText);
   if (haystack.includes(t)) return true;
   if (t.length < 4) return false;
   const words = haystack.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
@@ -2340,6 +2369,157 @@ export function planKeyboardShortcutOrTrayAction(
   return null;
 }
 
+export function assessDesktopPreflight(
+  preflight: DesktopPreflightState | undefined,
+  goal: string
+): ComputerUseProposal | null {
+  if (!preflight) return null;
+  if (preflight.sessionLocked) {
+    return assessComputerUseRisk({
+      action: 'escalate',
+      targetLabel: 'Workstation Locked (Pre-Flight Guard)',
+      expectedOutcome: 'Halts GUI input while Windows/macOS lock screen is active and recommends headless playbook or user unlock.',
+      confidence: 0.99,
+      reasoning:
+        preflight.warning ||
+        `Pre-flight probe detected locked workstation session for goal "${goal.slice(0, 60)}". Halting synthetic GUI clicks; unlock session or run a headless OS playbook.`,
+      providerUsed: 'cu13-preflight-guard',
+    });
+  }
+  if (preflight.uipiBlocked) {
+    return assessComputerUseRisk({
+      action: 'escalate',
+      targetLabel: `UIPI Elevation Mismatch (${preflight.foregroundProcess || 'Elevated Window'})`,
+      expectedOutcome: 'Halts non-elevated GUI input against an Administrator window to prevent silent click drops.',
+      confidence: 0.99,
+      reasoning:
+        preflight.warning ||
+        `Pre-flight probe detected elevated foreground window "${preflight.foregroundProcess || 'Admin App'}" while agent is non-elevated (Windows UIPI blocks synthetic input). Switch to LocalSystem service elevation or headless OS playbook.`,
+      providerUsed: 'cu13-preflight-guard',
+    });
+  }
+  return null;
+}
+
+export function planTableRowAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  ocrBlocks: OcrTextBlock[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string,
+  preferNativeInvoke?: boolean
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const m = goal.trim().match(
+    /^(?:click|press|tap|select|hit)\s+(?:the\s+)?["']?(.+?)["']?\s+(?:for|on|of|in)\s+(?:the\s+)?["']?(.+?)["']?(?:\s+(?:row|entry|item|extension|service|process|adapter))?[.?!]*$/i
+  );
+  if (!m?.[1] || !m?.[2]) return null;
+  const actionPhrase = m[1].trim();
+  const rowPhrase = m[2].trim();
+  if (!actionPhrase || !rowPhrase) return null;
+  // Avoid intercepting dropdown phrasing handled by resolveDropdownSelectTarget
+  if (/\b(dropdown|combobox|menu|list|selector)\b/i.test(goal)) return null;
+
+  const rowTokens = normalizeUiText(rowPhrase).split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  if (!rowTokens.length) return null;
+
+  const anchorUia = indexedUiTree
+    .map((el) => ({ el, score: rowTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length / rowTokens.length }))
+    .filter((x) => x.score >= 0.6)
+    .sort((a, b) => b.score - a.score)[0]?.el;
+  const anchorOcr = !anchorUia
+    ? ocrBlocks.find((b) => rowTokens.every((t) => fuzzyTokenMatchesText(t, b.text)))
+    : undefined;
+  if (!anchorUia && !anchorOcr) return null;
+
+  const ay = anchorUia ? anchorUia.cy : clamp01(anchorOcr!.y + anchorOcr!.height / 2);
+  const anchorName = anchorUia ? anchorUia.name : anchorOcr!.text;
+  const actionTokens = normalizeUiText(actionPhrase).split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  if (!actionTokens.length) return null;
+
+  const expandedActionSets = actionTokens.map((w) => {
+    for (const group of Object.values(UI_SYNONYMS)) {
+      if (group.includes(w)) return group;
+    }
+    return [w];
+  });
+
+  const rowCandidates = indexedUiTree
+    .filter((el) => {
+      if (el.isEnabled === false) return false;
+      if (anchorUia && el.id === anchorUia.id) return false;
+      if (Math.abs(el.cy - ay) > 0.045) return false;
+      const ct = (el.controlType || '').toLowerCase();
+      return INTERACTIVE_CONTROL_TYPES.has(ct);
+    })
+    .map((el) => {
+      const hits = expandedActionSets.filter((syns) => syns.some((s) => fuzzyTokenMatchesText(s, el.name))).length;
+      const score = hits / expandedActionSets.length;
+      return { el, score, dy: Math.abs(el.cy - ay) };
+    })
+    .filter((c) => c.score >= 0.5)
+    .sort((a, b) => b.score - a.score || a.dy - b.dy);
+
+  const winner = rowCandidates[0]?.el;
+  if (!winner) return null;
+
+  return assessComputerUseRisk({
+    action: preferNativeInvoke ? 'ui_invoke' : 'click',
+    x: winner.cx,
+    y: winner.cy,
+    displayBounds,
+    elementId: winner.id,
+    snappedElement: winner.name,
+    targetName: winner.name,
+    controlType: winner.controlType,
+    windowTitle,
+    targetLabel: `[#${winner.id}] ${winner.name} (Row: "${anchorName}")`,
+    expectedOutcome: `Activates "${winner.name}" strictly inside the "${anchorName}" table row.`,
+    confidence: 0.97,
+    reasoning: `Matched row anchor "${anchorName}" (y=${ay.toFixed(3)}) and selected aligned "${winner.name}" button at (${winner.cx}, ${winner.cy}).`,
+    providerUsed: 'cu13-table-row-matcher',
+  });
+}
+
+export function resolvePlaybookFallbackForGuiFailure(
+  goal: string,
+  stepHistory: ComputerUseStepHistoryEntry[],
+  stuckWarning?: string
+): ComputerUseProposal | null {
+  const g = normalizeUiText(goal);
+  const alreadyRan = (id: string) =>
+    stepHistory.some(
+      (s) =>
+        s.action === 'run_playbook' &&
+        (s.playbookId === id || (s.targetLabel || '').toLowerCase().includes(id))
+    );
+
+  const rules: Array<{ match: RegExp; id: string; label: string; outcome: string }> = [
+    { match: /\b(print|spooler|printer|queue)\b/i, id: 'pb-printer-spooler', label: 'Printer Spooler & Queue Repair Playbook', outcome: 'Diagnoses and repairs print spooler service headlessly after stuck GUI clicks.' },
+    { match: /\b(dns|resolve|name resolution|nslookup)\b/i, id: 'pb-dns-repair', label: 'DNS Flush & Connectivity Repair Playbook', outcome: 'Flushes DNS cache and verifies resolution headlessly after stuck GUI clicks.' },
+    { match: /\b(vpn|wireguard|wifi|wi-fi|ethernet|network|internet)\b/i, id: 'pb-net-diag', label: 'Network & DNS Diagnostic Playbook', outcome: 'Captures routing, adapter, and DNS health headlessly after stuck GUI clicks.' },
+    { match: /\b(cpu|memory|ram|slow|freeze|lag|disk|performance)\b/i, id: 'pb-sys-health', label: 'System Health & Process Snapshot Playbook', outcome: 'Captures top CPU/RAM processes headlessly after stuck GUI clicks.' },
+    { match: /\b(update|patch|hotfix|windows update)\b/i, id: 'pb-patch-audit', label: 'OS Build & Patch Inventory Audit', outcome: 'Audits pending OS updates headlessly after stuck GUI clicks.' },
+    { match: /\b(software|installed app|inventory|program)\b/i, id: 'pb-software-inventory', label: 'Installed Software & Services Audit', outcome: 'Enumerates installed applications and services headlessly after stuck GUI clicks.' },
+  ];
+
+  for (const r of rules) {
+    if (r.match.test(g) && !alreadyRan(r.id)) {
+      return assessComputerUseRisk({
+        action: 'run_playbook',
+        playbookId: r.id,
+        targetLabel: `${r.label} (Stuck-GUI Auto-Bridge)`,
+        expectedOutcome: r.outcome,
+        confidence: 0.94,
+        stuckWarning,
+        reasoning: `GUI interaction hit a stuck loop (${stuckWarning || 'repeated no-effect steps'}). Pivoting automatically to deterministic OS playbook "${r.id}" to resolve the ticket reliably.`,
+        providerUsed: 'cu13-stuck-playbook-bridge',
+      });
+    }
+  }
+  return null;
+}
+
 export function getComputerUseCapabilitiesManifest() {
   const rustPrimitives = [
     'move',
@@ -2356,6 +2536,7 @@ export function getComputerUseCapabilitiesManifest() {
     'type',
     'paste_text',
     'read_clipboard',
+    'preflight_check',
     'batch',
     'focus_window',
     'window_action',
@@ -2374,11 +2555,12 @@ export function getComputerUseCapabilitiesManifest() {
     'wait',
   ];
   return {
-    version: '12.0',
-    benchmarkScenarios: 44,
+    version: '13.0',
+    benchmarkScenarios: 48,
     rustPrimitivesCount: rustPrimitives.length,
     rustPrimitives,
     planningStages: [
+      'Stage 0.05: Desktop Pre-Flight Guard (Locked Session & Windows UIPI Elevation Mismatch Protection)',
       'Stage 0: Parameterized Organization Recipe Auto-Replay ({{host}}, {{email}}, {{value}})',
       'Stage 0.1: Blocking Popup & UAC Escalation Guard + 2-Stage Context Menu + Native File Dialog Auto-Nav + Atomic Multi-Field Form Auto-Batcher',
       'Stage 0.2: Compound Multi-Clause Goal Sequencer',
@@ -2393,8 +2575,9 @@ export function getComputerUseCapabilitiesManifest() {
       'Stage 0.75: Keyboard-First Dialog Dismissal (Escape) & Focused Toggle (Space)',
       'Stage 0.83: Hierarchical Tree-View Expansion, Tab-Strip Nav, Semantic Drag/Slider & Hover-to-Reveal',
       'Stage 0.85: Native Dropdown / ComboBox Selection (ui_select)',
+      'Stage 0.88: Multi-Column Table Row Action Matcher ("Click End task for Chrome")',
       'Stage 0.9: Spatial Relative-Anchor Disambiguation (next to / below / right of)',
-      'Stage 1-3: Fuzzy UIA Grounding + Native WinRT OCR + SoM/Magnetic-Snap Vision LLM + 2.5x Zoom Refine',
+      'Stage 1-3: Cross-Lingual (EN/FR/ES/DE/PT) Fuzzy UIA + WinRT OCR + SoM/Magnetic-Snap Vision LLM + Stuck-GUI Playbook Bridge',
     ],
     safetyGuarantees: [
       'Hard-blocks destructive shell commands (single and inside batches)',
@@ -2488,6 +2671,7 @@ export async function proposeComputerUseStep(
     lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
     displayBounds?: DisplayBoundsBox;
+    preflight?: DesktopPreflightState;
     uiTree?: UiTreeElement[];
     ocrBlocks?: OcrTextBlock[];
     openWindows?: OpenDesktopWindow[];
@@ -2506,6 +2690,20 @@ export async function proposeComputerUseStep(
   const openWindows = Array.isArray(params.openWindows) ? params.openWindows : [];
   const failedTargets = Array.isArray(params.failedTargets) ? params.failedTargets : [];
   const displayBounds = params.displayBounds;
+
+  // Computer-Use 13.0 — Stage 0.05: Desktop Pre-Flight Guard (Locked Workstation / UIPI Elevation Block)
+  const preflightHalt = assessDesktopPreflight(params.preflight, params.goal);
+  if (preflightHalt) {
+    return preflightHalt;
+  }
+
+  // Computer-Use 13.0 — Stuck-GUI to Deterministic Playbook Self-Healing Bridge
+  if (stuck.isStuck) {
+    const playbookBridge = resolvePlaybookFallbackForGuiFailure(params.goal, stepHistory, stuck.warning);
+    if (playbookBridge) {
+      return playbookBridge;
+    }
+  }
 
   // Computer-Use 10.0 — Stage 0.1: Safety-first Blocking Popup, Context-Menu, File Dialog & Multi-Field Form Auto-Batcher
   if (indexedUiTree.length > 0 && !stuck.isStuck) {
@@ -2820,6 +3018,31 @@ export async function proposeComputerUseStep(
       );
       if (!alreadySelected) {
         return { ...dropdownAction, ...clauseMeta };
+      }
+    }
+  }
+
+  // Computer-Use 13.0 — Stage 0.88: Multi-Column Table Row Action Matcher ("Click End task for Google Chrome")
+  if (indexedUiTree.length > 0 && !stuck.isStuck) {
+    const tableRowAction = planTableRowAction(
+      activeGoal,
+      indexedUiTree,
+      ocrBlocks,
+      displayBounds,
+      params.windowTitle,
+      params.preferNativeInvoke
+    );
+    if (tableRowAction) {
+      const alreadyHitRow = stepHistory.some(
+        (s) =>
+          typeof s.x === 'number' &&
+          typeof s.y === 'number' &&
+          typeof tableRowAction.x === 'number' &&
+          typeof tableRowAction.y === 'number' &&
+          Math.hypot(s.x - tableRowAction.x, s.y - tableRowAction.y) < 0.02
+      );
+      if (!alreadyHitRow) {
+        return { ...tableRowAction, ...clauseMeta };
       }
     }
   }

@@ -46,6 +46,7 @@ interface PendingComputerUseProposal {
     | 'ui_scroll_into_view'
     | 'ui_click_tray'
     | 'read_clipboard'
+    | 'preflight_check'
     | 'paste_text'
     | 'wait_for_ui'
     | 'wait_for_screen_stable'
@@ -2123,10 +2124,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 12.0 Co-Pilot
+                    Computer-Use 13.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    System tray, scroll-into-view, cross-OS shortcuts, tree/tab/drag/slider, file dialogs, 30 Rust actions & 44-scenario verifier.
+                    Preflight UIPI/lock guard, EN/FR/ES/DE/PT UIA, table row matcher, stuck-playbook bridge, 31 Rust actions & 48-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2216,7 +2217,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                         const report = await apiClient.runComputerUseBenchmark();
                         setCuBenchmark(report);
                         addToast(
-                          `Computer-Use 12.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
+                          `Computer-Use 13.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
                           report.scorePercent === 100 ? 'success' : 'info'
                         );
                       } catch (err) {
@@ -2227,7 +2228,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 12.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 13.0'}
                   </button>
                 </div>
 
@@ -2258,7 +2259,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        CU 12.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
+                        CU 13.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
                       </span>
                       <button
                         type="button"

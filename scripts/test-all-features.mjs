@@ -163,7 +163,7 @@ async function main() {
       `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
     );
 
-    const all28Actions = [
+    const all29Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'hover', x: 0.45, y: 0.45, durationMs: 400 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
@@ -173,6 +173,7 @@ async function main() {
       { type: 'type', text: 'hello world', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
       { type: 'paste_text', text: 'https://sso.acme.com/auth', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
       { type: 'read_clipboard' },
+      { type: 'preflight_check' },
       { type: 'hotkey', keys: ['ctrl', 'shift', 'Escape'] },
       { type: 'key', key: 'Enter' },
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
@@ -194,11 +195,18 @@ async function main() {
       { type: 'ui_click_tray', targetName: 'OneDrive' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all28Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all29Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 28 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 28 input primitives (incl. ui_click_tray, ui_scroll_into_view, hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable, ui_select, window_action)');
+    check(daemonLines.length === 29 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 29 input primitives (incl. preflight_check, ui_click_tray, ui_scroll_into_view, hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable)');
+
+    const preflightRaw = spawnSync(inputExe, ['--preflight'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
+    const preflightJson = JSON.parse(preflightRaw || '{"ok":false}');
+    check(
+      preflightJson.ok === true && typeof preflightJson.dpiScalePercent === 'number' && typeof preflightJson.monitorCount === 'number',
+      `Rust fixdesk-input --preflight live desktop probe (dpi=${preflightJson.dpiScalePercent}%, monitors=${preflightJson.monitorCount}, locked=${preflightJson.sessionLocked}, uipiBlocked=${preflightJson.uipiBlocked})`
+    );
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -263,8 +271,8 @@ async function main() {
 
     const cuCaps = await fetch(`${base}/api/ai/computer-use-capabilities`, { headers: adminH }).then((r) => r.json());
     check(
-      cuCaps.version === '12.0' && cuCaps.benchmarkScenarios === 44 && cuCaps.rustPrimitivesCount === 30 && cuCaps.rustInputBinaryReady === true,
-      `Computer-Use 12.0 Capabilities Manifest (v${cuCaps.version}, ${cuCaps.rustPrimitivesCount} Rust primitives, ${cuCaps.planningStages?.length} planning stages, binaryReady=${cuCaps.rustInputBinaryReady})`
+      cuCaps.version === '13.0' && cuCaps.benchmarkScenarios === 48 && cuCaps.rustPrimitivesCount === 31 && cuCaps.rustInputBinaryReady === true,
+      `Computer-Use 13.0 Capabilities Manifest (v${cuCaps.version}, ${cuCaps.rustPrimitivesCount} Rust primitives, ${cuCaps.planningStages?.length} planning stages, binaryReady=${cuCaps.rustInputBinaryReady})`
     );
 
     const cuBench = await fetch(`${base}/api/ai/computer-use-benchmark`, {
@@ -272,8 +280,8 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 44 && cuBench.passedScenarios === 44 && cuBench.scorePercent === 100,
-      `Computer-Use 12.0 44-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 48 && cuBench.passedScenarios === 48 && cuBench.scorePercent === 100,
+      `Computer-Use 13.0 48-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuEpisode = await fetch(`${base}/api/ai/computer-use-episode`, {

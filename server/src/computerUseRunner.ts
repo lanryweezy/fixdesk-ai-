@@ -340,7 +340,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '12.0';
+  version: '13.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -349,7 +349,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 44-Scenario Computer-Use 12.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 48-Scenario Computer-Use 13.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -1147,11 +1147,86 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Verified 5-step Select-All+Copy+Read batch and high-risk Alt+F4 enforcement';
   });
 
+  await runCase('CU-45', 'Desktop Pre-Flight Guard (Locked Workstation & Windows UIPI Mismatch)', async () => {
+    const locked = await proposeComputerUseStep(null, {
+      goal: 'Click Disconnect WireGuard',
+      platform: 'win32',
+      preflight: { sessionLocked: true, dpiScalePercent: 125, monitorCount: 2 },
+    });
+    const uipi = await proposeComputerUseStep(null, {
+      goal: 'Click Apply in Device Manager',
+      platform: 'win32',
+      preflight: { uipiBlocked: true, foregroundProcess: 'mmc', agentElevated: false },
+    });
+    assert(locked.action === 'escalate' && locked.providerUsed === 'cu13-preflight-guard', 'Must halt when workstation is locked');
+    assert(uipi.action === 'escalate' && uipi.providerUsed === 'cu13-preflight-guard', 'Must halt on UIPI elevation mismatch');
+    return 'Halted blind GUI clicks on locked workstation and UIPI-elevated foreground window';
+  });
+
+  await runCase('CU-46', 'Multi-Language OS UI Grounding (EN Goals -> French/Spanish Controls + Diacritics)', async () => {
+    const frSave = await proposeComputerUseStep(null, {
+      goal: 'Click Save',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Annuler', controlType: 'Button', x: 0.4, y: 0.8, width: 0.1, height: 0.04, isEnabled: true },
+        { name: 'Enregistrer', controlType: 'Button', x: 0.6, y: 0.8, width: 0.12, height: 0.04, isEnabled: true },
+      ],
+    });
+    const esVpn = await proposeComputerUseStep(null, {
+      goal: 'Turn off WireGuard',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Configuración', controlType: 'Button', x: 0.1, y: 0.1, width: 0.15, height: 0.04, isEnabled: true },
+        { name: 'Desconectar WireGuard', controlType: 'Button', x: 0.55, y: 0.65, width: 0.18, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(frSave.action === 'click' && frSave.snappedElement === 'Enregistrer', `French Save match failed: ${JSON.stringify(frSave)}`);
+    assert(esVpn.action === 'click' && esVpn.snappedElement === 'Desconectar WireGuard', `Spanish Disconnect match failed: ${JSON.stringify(esVpn)}`);
+    return 'Grounded English goals to French "Enregistrer" and Spanish "Desconectar WireGuard"';
+  });
+
+  await runCase('CU-47', 'Multi-Column Table Row Action Matcher (Repeated Row Buttons)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click End task for Google Chrome',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Microsoft Teams', controlType: 'ListItem', x: 0.1, y: 0.25, width: 0.3, height: 0.04, isEnabled: true },
+        { name: 'End task', controlType: 'Button', x: 0.75, y: 0.25, width: 0.1, height: 0.04, isEnabled: true },
+        { name: 'Google Chrome', controlType: 'ListItem', x: 0.1, y: 0.45, width: 0.3, height: 0.04, isEnabled: true },
+        { name: 'End task', controlType: 'Button', x: 0.75, y: 0.45, width: 0.1, height: 0.04, isEnabled: true },
+        { name: 'Slack', controlType: 'ListItem', x: 0.1, y: 0.65, width: 0.3, height: 0.04, isEnabled: true },
+        { name: 'End task', controlType: 'Button', x: 0.75, y: 0.65, width: 0.1, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(
+      p.providerUsed === 'cu13-table-row-matcher' && Math.abs((p.y || 0) - 0.47) < 0.02,
+      `Table row matcher picked wrong row: ${JSON.stringify(p)}`
+    );
+    return `Selected Google Chrome row "End task" at (${p.x}, ${p.y}) instead of Teams/Slack rows`;
+  });
+
+  await runCase('CU-48', 'Stuck-GUI to Deterministic OS Playbook Self-Healing Bridge', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Restart Print Spooler queue',
+      platform: 'win32',
+      stepHistory: [
+        { action: 'click', x: 0.5, y: 0.5, screenDiffPct: 0.1, localDiffPct: 0.2 },
+        { action: 'click', x: 0.501, y: 0.501, screenDiffPct: 0.1, localDiffPct: 0.2 },
+        { action: 'click', x: 0.502, y: 0.5, screenDiffPct: 0.0, localDiffPct: 0.1 },
+      ],
+    });
+    assert(
+      p.action === 'run_playbook' && p.playbookId === 'pb-printer-spooler' && p.providerUsed === 'cu13-stuck-playbook-bridge',
+      `Stuck playbook bridge failed: ${JSON.stringify(p)}`
+    );
+    return `Pivoted stuck GUI clicks automatically to deterministic playbook "${p.playbookId}"`;
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '12.0',
+    version: '13.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),
