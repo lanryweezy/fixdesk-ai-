@@ -33,6 +33,8 @@ struct InputAction {
     actions: Option<Vec<InputAction>>,
     window_title: Option<String>,
     window_op: Option<String>,
+    url: Option<String>,
+    app_name: Option<String>,
     target_name: Option<String>,
     option_value: Option<String>,
     control_type: Option<String>,
@@ -547,6 +549,26 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             let timeout = action.timeout_ms.or(action.duration_ms).unwrap_or(5000).clamp(300, 10_000);
             wait_for_os_ui(query, timeout)
         }
+        "wait_for_screen_stable" => {
+            let timeout = action.timeout_ms.or(action.duration_ms).unwrap_or(4000).clamp(300, 10_000);
+            wait_for_os_screen_stable(timeout)
+        }
+        "launch_url" => {
+            let raw_url = action
+                .url
+                .as_deref()
+                .or(action.text.as_deref())
+                .ok_or_else(|| "Missing 'url' for launch_url".to_string())?;
+            launch_safe_url(raw_url)
+        }
+        "launch_app" => {
+            let app = action
+                .app_name
+                .as_deref()
+                .or(action.target_name.as_deref())
+                .ok_or_else(|| "Missing 'appName' for launch_app".to_string())?;
+            launch_safe_app(app)
+        }
         "wait" => {
             let ms = action.duration_ms.unwrap_or(500).min(5000);
             thread::sleep(Duration::from_millis(ms));
@@ -664,6 +686,23 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
             if action.target_name.is_none() && action.window_title.is_none() {
                 return Err("wait_for_ui requires targetName or windowTitle".to_string());
             }
+        }
+        "wait_for_screen_stable" => {}
+        "launch_url" => {
+            let raw_url = action
+                .url
+                .as_deref()
+                .or(action.text.as_deref())
+                .ok_or_else(|| "launch_url requires url".to_string())?;
+            validate_safe_url(raw_url)?;
+        }
+        "launch_app" => {
+            let app = action
+                .app_name
+                .as_deref()
+                .or(action.target_name.as_deref())
+                .ok_or_else(|| "launch_app requires appName".to_string())?;
+            resolve_safe_app(app)?;
         }
         "click" | "right_click" | "double_click" | "mouse_down" | "mouse_up" | "scroll"
         | "wait" => {}
@@ -1285,6 +1324,139 @@ Write-Output 'OK'
     Err("window_action is supported on Windows and macOS".to_string())
 }
 
+fn validate_safe_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 {
+        return Err("URL must be between 1 and 1024 characters".to_string());
+    }
+    let lower = trimmed.to_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ms-settings:")
+        || lower.starts_with("mailto:");
+    if !allowed {
+        return Err(format!(
+            "Blocked URL scheme for launch_url (allowed: https, http, ms-settings, mailto): {trimmed}"
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\'' | ';' | '|' | '`' | '$' | '<' | '>' | '\n' | '\r'))
+    {
+        return Err("URL contains forbidden shell or control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn launch_safe_url(raw: &str) -> Result<(), String> {
+    let url = validate_safe_url(raw)?;
+    if cfg!(target_os = "windows") {
+        let safe = escape_ps_single_quoted(&url);
+        let ps = format!("Start-Process -FilePath '{safe}'");
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .map_err(|e| format!("Failed to launch URL: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let status = std::process::Command::new("open")
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("Failed to launch URL via open: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err("open exited with error".to_string());
+    } else {
+        let status = std::process::Command::new("xdg-open")
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("Failed to launch URL via xdg-open: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err("xdg-open exited with error".to_string());
+    }
+}
+
+fn resolve_safe_app(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_lowercase().as_str() {
+        "outlook" | "microsoft outlook" => Ok("outlook.exe"),
+        "teams" | "microsoft teams" | "ms-teams" => Ok("ms-teams.exe"),
+        "slack" => Ok("slack.exe"),
+        "chrome" | "google chrome" => Ok("chrome.exe"),
+        "edge" | "msedge" | "microsoft edge" => Ok("msedge.exe"),
+        "wireguard" => Ok("wireguard.exe"),
+        "notepad" => Ok("notepad.exe"),
+        "calc" | "calculator" => Ok("calc.exe"),
+        "taskmgr" | "task manager" => Ok("taskmgr.exe"),
+        "control" | "control panel" => Ok("control.exe"),
+        "devmgmt" | "devmgmt.msc" | "device manager" => Ok("devmgmt.msc"),
+        "services" | "services.msc" => Ok("services.msc"),
+        "ncpa" | "ncpa.cpl" | "network connections" => Ok("ncpa.cpl"),
+        "eventvwr" | "eventvwr.msc" | "event viewer" => Ok("eventvwr.msc"),
+        "cleanmgr" | "disk cleanup" => Ok("cleanmgr.exe"),
+        other => Err(format!("Application \"{other}\" is not in the safe enterprise allowlist")),
+    }
+}
+
+fn launch_safe_app(raw: &str) -> Result<(), String> {
+    let exe = resolve_safe_app(raw)?;
+    if cfg!(target_os = "windows") {
+        let ps = format!("Start-Process -FilePath '{exe}'");
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .map_err(|e| format!("Failed to launch app {exe}: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let mac_app = match exe {
+            "outlook.exe" => "Microsoft Outlook",
+            "ms-teams.exe" => "Microsoft Teams",
+            "slack.exe" => "Slack",
+            "chrome.exe" => "Google Chrome",
+            "msedge.exe" => "Microsoft Edge",
+            "calc.exe" => "Calculator",
+            _ => "System Settings",
+        };
+        let status = std::process::Command::new("open")
+            .args(["-a", mac_app])
+            .status()
+            .map_err(|e| format!("Failed to launch macOS app {mac_app}: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err(format!("open -a {mac_app} failed"));
+    }
+    Err("launch_app is currently supported on Windows and macOS".to_string())
+}
+
+fn wait_for_os_screen_stable(timeout_ms: u64) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_millis(timeout_ms);
+    let mut prev_sig: Option<(String, usize)> = None;
+    loop {
+        let (title, _bounds, elems) = dump_os_ui_tree(1920, 1080);
+        let sig = (title, elems.len());
+        if let Some(prev) = &prev_sig {
+            if prev == &sig {
+                return Ok(());
+            }
+        }
+        prev_sig = Some(sig);
+        if started.elapsed() >= deadline {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn wait_for_os_ui(query: &str, timeout_ms: u64) -> Result<(), String> {
     let want = query.trim().to_lowercase();
     if want.is_empty() {
@@ -1516,6 +1688,8 @@ fn main() {
                 actions: None,
                 window_title: None,
                 window_op: None,
+                url: None,
+                app_name: None,
                 target_name: None,
                 option_value: None,
                 control_type: None,
@@ -1702,6 +1876,36 @@ mod tests {
         )
         .expect("invalid window_action");
         assert!(validate_dry_run(&bad_win_act).is_err());
+
+        let launch_ok: InputAction = serde_json::from_str(
+            r#"{"type":"launch_url","url":"https://portal.office.com"}"#,
+        )
+        .expect("valid launch_url");
+        assert!(validate_dry_run(&launch_ok).is_ok());
+
+        let launch_bad: InputAction = serde_json::from_str(
+            r#"{"type":"launch_url","url":"javascript:alert(1)"}"#,
+        )
+        .expect("blocked launch_url");
+        assert!(validate_dry_run(&launch_bad).is_err());
+
+        let app_ok: InputAction = serde_json::from_str(
+            r#"{"type":"launch_app","appName":"Microsoft Teams"}"#,
+        )
+        .expect("valid launch_app");
+        assert!(validate_dry_run(&app_ok).is_ok());
+
+        let app_bad: InputAction = serde_json::from_str(
+            r#"{"type":"launch_app","appName":"cmd.exe"}"#,
+        )
+        .expect("blocked launch_app");
+        assert!(validate_dry_run(&app_bad).is_err());
+
+        let stable_ok: InputAction = serde_json::from_str(
+            r#"{"type":"wait_for_screen_stable","timeoutMs":3000}"#,
+        )
+        .expect("valid wait_for_screen_stable");
+        assert!(validate_dry_run(&stable_ok).is_ok());
 
         assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }

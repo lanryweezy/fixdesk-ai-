@@ -691,6 +691,8 @@ export class FixDeskApiClient {
         | 'batch'
         | 'focus_window'
         | 'window_action'
+        | 'launch_url'
+        | 'launch_app'
         | 'ui_invoke'
         | 'ui_toggle'
         | 'ui_set_value'
@@ -698,6 +700,7 @@ export class FixDeskApiClient {
         | 'ui_read_value'
         | 'paste_text'
         | 'wait_for_ui'
+        | 'wait_for_screen_stable'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -747,6 +750,8 @@ export class FixDeskApiClient {
       snappedElement?: string;
       windowTitle?: string;
       windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
+      url?: string;
+      appName?: string;
       targetName?: string;
       optionValue?: string;
       readValue?: string;
@@ -772,7 +777,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '9.0';
+      version: '10.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;
@@ -785,6 +790,32 @@ export class FixDeskApiClient {
         latencyMs: number;
       }>;
     }>('/api/ai/computer-use-benchmark', { method: 'POST' });
+  }
+  runComputerUseEpisode(payload: {
+    goal: string;
+    platform?: string;
+    maxSteps?: number;
+    allowMediumAutoApprove?: boolean;
+    preferNativeInvoke?: boolean;
+    stages?: Array<{
+      windowTitle?: string;
+      openWindows?: Array<{ title: string; processName: string; isForeground?: boolean }>;
+      uiTree?: Array<any>;
+      ocrBlocks?: Array<any>;
+      screenDiffPct?: number;
+      localDiffPct?: number;
+    }>;
+  }) {
+    return this.request<{
+      status: string;
+      goal: string;
+      stepsExecuted: number;
+      subTasks: any[];
+      trace: any[];
+      failedTargets: any[];
+      compiledRecipe?: any;
+      summary: string;
+    }>('/api/ai/computer-use-episode', { method: 'POST', body: JSON.stringify(payload) });
   }
   classifySupportDecision(payload: {
     title?: string;

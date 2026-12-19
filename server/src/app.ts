@@ -47,7 +47,7 @@ import {
   refineComputerUseTarget,
   verifyComputerUseOutcome,
 } from './computerUse';
-import { runComputerUseBenchmark } from './computerUseRunner';
+import { runAutonomousComputerUseEpisode, runComputerUseBenchmark } from './computerUseRunner';
 import {
   classifySupportDecision,
   exportDecisionClassifierDataset,
@@ -2805,6 +2805,87 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         res.json(report);
       } catch (err: any) {
         res.status(500).json({ error: err?.message || 'Computer-Use benchmark failed' });
+      }
+    }
+  );
+
+  // Computer-Use 10.0: Closed-loop autonomous episode simulator & verifier endpoint
+  app.post(
+    '/api/ai/computer-use-episode',
+    requireAuth,
+    requireRoles('technician', 'org_admin'),
+    async (req, res) => {
+      const {
+        goal,
+        platform = 'win32',
+        maxSteps = 6,
+        allowMediumAutoApprove = false,
+        preferNativeInvoke = false,
+        stages = [],
+      } = req.body || {};
+      if (!goal || typeof goal !== 'string') {
+        res.status(400).json({ error: 'goal is required' });
+        return;
+      }
+      const normalizedStages =
+        Array.isArray(stages) && stages.length > 0
+          ? stages
+          : [{ windowTitle: 'Desktop', openWindows: [], uiTree: [], ocrBlocks: [] }];
+      let stageIdx = 0;
+      const savedRows = db
+        .prepare('SELECT id, name, goal_pattern, platform, steps_json FROM computer_use_recipes WHERE organization_id = ?')
+        .all(req.auth!.orgId) as any[];
+      const savedRecipes = savedRows.map((r) => {
+        let steps: any[] = [];
+        try {
+          const parsed = JSON.parse(String(r.steps_json || '[]'));
+          if (Array.isArray(parsed)) steps = parsed;
+        } catch {
+          steps = [];
+        }
+        return {
+          id: r.id,
+          name: r.name,
+          goalPattern: r.goal_pattern,
+          platform: r.platform,
+          steps,
+        };
+      });
+      try {
+        const result = await runAutonomousComputerUseEpisode(
+          getOrgAiConfig(req.auth!.orgId),
+          {
+            goal: goal.trim(),
+            platform: String(platform),
+            maxSteps: Math.max(1, Math.min(10, Number(maxSteps) || 6)),
+            allowMediumAutoApprove: Boolean(allowMediumAutoApprove),
+            preferNativeInvoke: Boolean(preferNativeInvoke),
+            savedRecipes,
+          },
+          {
+            observe: async () => {
+              const cur = normalizedStages[Math.min(stageIdx, normalizedStages.length - 1)] || {};
+              return {
+                windowTitle: String(cur.windowTitle || ''),
+                openWindows: Array.isArray(cur.openWindows) ? cur.openWindows : [],
+                uiTree: Array.isArray(cur.uiTree) ? cur.uiTree : [],
+                ocrBlocks: Array.isArray(cur.ocrBlocks) ? cur.ocrBlocks : [],
+              };
+            },
+            execute: async () => {
+              const cur = normalizedStages[Math.min(stageIdx, normalizedStages.length - 1)] || {};
+              stageIdx = Math.min(stageIdx + 1, normalizedStages.length - 1);
+              return {
+                ok: true,
+                screenDiffPct: typeof cur.screenDiffPct === 'number' ? cur.screenDiffPct : 12.0,
+                localDiffPct: typeof cur.localDiffPct === 'number' ? cur.localDiffPct : 24.0,
+              };
+            },
+          }
+        );
+        res.json(result);
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || 'Autonomous episode execution failed' });
       }
     }
   );

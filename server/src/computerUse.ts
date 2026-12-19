@@ -12,6 +12,8 @@ export type ComputerUseActionType =
   | 'batch'
   | 'focus_window'
   | 'window_action'
+  | 'launch_url'
+  | 'launch_app'
   | 'ui_invoke'
   | 'ui_toggle'
   | 'ui_set_value'
@@ -19,6 +21,7 @@ export type ComputerUseActionType =
   | 'ui_read_value'
   | 'paste_text'
   | 'wait_for_ui'
+  | 'wait_for_screen_stable'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -65,12 +68,17 @@ export interface ComputerUseMicroAction {
     | 'scroll'
     | 'wait'
     | 'wait_for_ui'
+    | 'wait_for_screen_stable'
+    | 'launch_url'
+    | 'launch_app'
     | 'ui_select'
     | 'ui_read_value'
     | 'window_action';
   x?: number;
   y?: number;
   text?: string;
+  url?: string;
+  appName?: string;
   optionValue?: string;
   windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
   pressEnter?: boolean;
@@ -147,6 +155,8 @@ export interface ComputerUseProposal {
   snappedElement?: string;
   windowTitle?: string;
   windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
+  url?: string;
+  appName?: string;
   targetName?: string;
   optionValue?: string;
   readValue?: string;
@@ -356,6 +366,75 @@ export function assessComputerUseRisk(
     }
   }
 
+  // 1b. Hard-block unsafe launch_url schemes or non-allowlisted launch_app executables
+  if (draft.action === 'launch_url') {
+    const rawUrl = (draft.url || draft.text || '').trim();
+    const safeScheme = /^(https?:\/\/|ms-settings:|mailto:)/i.test(rawUrl);
+    const hasShellChars = /[;&|`$<>'"\r\n]/.test(rawUrl);
+    if (!rawUrl || !safeScheme || hasShellChars) {
+      return {
+        ...draft,
+        action: 'escalate',
+        url: undefined,
+        requiresApproval: true,
+        autoApproveEligible: false,
+        riskLevel: 'high',
+        blockedBySafety: true,
+        safetyReason: 'Unsafe URL scheme or shell characters blocked by launch_url policy.',
+        reasoning: `Safety Policy Blocked launch_url("${rawUrl}"): only clean https://, http://, ms-settings:, and mailto: URIs are permitted.`,
+        confidence: 1.0,
+      };
+    }
+  }
+  if (draft.action === 'launch_app') {
+    const allowedApps = new Set([
+      'outlook',
+      'microsoft outlook',
+      'teams',
+      'microsoft teams',
+      'ms-teams',
+      'slack',
+      'chrome',
+      'google chrome',
+      'edge',
+      'msedge',
+      'microsoft edge',
+      'wireguard',
+      'notepad',
+      'calc',
+      'calculator',
+      'taskmgr',
+      'task manager',
+      'control',
+      'control panel',
+      'devmgmt',
+      'devmgmt.msc',
+      'device manager',
+      'services',
+      'services.msc',
+      'ncpa',
+      'ncpa.cpl',
+      'eventvwr',
+      'eventvwr.msc',
+      'cleanmgr',
+    ]);
+    const normalizedApp = (draft.appName || draft.targetName || '').trim().toLowerCase();
+    if (!normalizedApp || !allowedApps.has(normalizedApp)) {
+      return {
+        ...draft,
+        action: 'escalate',
+        appName: undefined,
+        requiresApproval: true,
+        autoApproveEligible: false,
+        riskLevel: 'high',
+        blockedBySafety: true,
+        safetyReason: `Unallowlisted executable "${normalizedApp || 'unknown'}" blocked by launch_app policy.`,
+        reasoning: `Safety Policy Blocked launch_app("${normalizedApp}"): arbitrary shells and unapproved binaries are forbidden.`,
+        confidence: 1.0,
+      };
+    }
+  }
+
   // 2. Check dangerous hotkeys (top-level and inside chainedActions)
   const checkDangerousChord = (mods: string[], keyName: string): string | null => {
     const ml = mods.map((m) => m.toLowerCase());
@@ -467,6 +546,9 @@ export function assessComputerUseRisk(
       'scroll',
       'wait',
       'wait_for_ui',
+      'wait_for_screen_stable',
+      'launch_url',
+      'launch_app',
       'focus_window',
       'window_action',
       'ui_read_value',
@@ -1563,6 +1645,234 @@ export function resolveDropdownSelectTarget(
   });
 }
 
+export function planFileDialogAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const titleLooksLikeDialog = /\b(open|save\s+as|select\s+file|choose\s+file|attach|browse|export)\b/i.test(
+    windowTitle || ''
+  );
+  const fileNameBox = indexedUiTree.find((el) => {
+    if (el.isEnabled === false) return false;
+    const ct = (el.controlType || '').toLowerCase();
+    if (ct !== 'edit' && ct !== 'combobox') return false;
+    return /^(file\s*name:?|filename|save\s*as:?|path)$/i.test(el.name.trim());
+  });
+  if (!fileNameBox && !titleLooksLikeDialog) return null;
+  if (!fileNameBox) return null;
+
+  const winPath = goal.match(/([A-Za-z]:\\[^\s"']+)/);
+  const unixPath = !winPath ? goal.match(/((?:\/[A-Za-z0-9._-]+){2,})/) : null;
+  const quotedFile = !winPath && !unixPath ? goal.match(/["']([^"']+\.[a-zA-Z0-9]{1,6})["']/) : null;
+  const targetPath = (winPath?.[1] || unixPath?.[1] || quotedFile?.[1] || '').trim();
+  if (!targetPath) return null;
+
+  const sensitivePath = /(\\windows\\system32\\config|\/etc\/shadow|\.ssh\/id_rsa|\\sam\b)/i.test(targetPath);
+  const chainedActions: ComputerUseMicroAction[] = [
+    {
+      type: 'paste_text',
+      x: fileNameBox.cx,
+      y: fileNameBox.cy,
+      text: targetPath,
+      replaceExisting: true,
+      pressEnter: true,
+      targetName: fileNameBox.name,
+    },
+  ];
+
+  return assessComputerUseRisk({
+    action: 'batch',
+    chainedActions,
+    text: targetPath,
+    displayBounds,
+    windowTitle,
+    elementId: fileNameBox.id,
+    snappedElement: fileNameBox.name,
+    targetLabel: `File Dialog Auto-Navigate -> "${targetPath}"${sensitivePath ? ' (sensitive system credential path)' : ''}`,
+    expectedOutcome: `Pastes full path "${targetPath}" directly into "${fileNameBox.name}" and submits with Enter (bypassing folder-tree browsing).`,
+    confidence: 0.97,
+    reasoning: `Detected native OS File Dialog ("${windowTitle || 'File Dialog'}") with "${fileNameBox.name}" field. Injecting exact path "${targetPath}" directly via paste_text + Enter.`,
+    providerUsed: 'cu10-file-dialog',
+  });
+}
+
+export function planDirectLaunchAction(
+  goal: string,
+  openWindows: OpenDesktopWindow[],
+  stepHistory: ComputerUseStepHistoryEntry[]
+): ComputerUseProposal | null {
+  const g = goal.trim();
+
+  // 1. Wait for screen to stabilize (anti-animation / splash-screen guard)
+  if (
+    /^wait\s+(?:for|until)\s+(?:the\s+)?(?:screen|page|ui|app|loading|animation)\s+(?:to\s+)?(?:stabilize|settle|stop\s+loading|finish\s+loading|load)[.?!]*$/i.test(
+      g
+    ) &&
+    !stepHistory.some((s) => s.action === 'wait_for_screen_stable')
+  ) {
+    return assessComputerUseRisk({
+      action: 'wait_for_screen_stable',
+      waitMs: 4000,
+      targetLabel: 'Wait for Screen to Stabilize (max 4s)',
+      expectedOutcome: 'Polls UI signature every 250ms until two consecutive snapshots match.',
+      confidence: 0.96,
+      reasoning: 'Uses native wait_for_screen_stable primitive to avoid clicking mid-animation or during app splash screens.',
+      providerUsed: 'cu10-screen-stable',
+    });
+  }
+
+  // 2. Direct deep-link URL launch (https://, http://, ms-settings:, mailto:, or blocked schemes for safety test)
+  const urlMatch = g.match(
+    /^(?:open|navigate\s+to|go\s+to|launch|visit)\s+["']?((?:https?:\/\/|ms-settings:|mailto:|javascript:|file:\/\/|data:)[^\s"']+)["']?[.?!]*$/i
+  );
+  if (urlMatch?.[1] && !stepHistory.some((s) => s.action === 'launch_url')) {
+    const rawUrl = urlMatch[1].trim();
+    return assessComputerUseRisk({
+      action: 'launch_url',
+      url: rawUrl,
+      targetLabel: `Launch URL: ${rawUrl}`,
+      expectedOutcome: `Opens "${rawUrl}" directly via native OS protocol handler without browser bar clicking.`,
+      confidence: 0.97,
+      reasoning: `Launches "${rawUrl}" directly via zero-click Rust launch_url primitive.`,
+      providerUsed: 'cu10-direct-launch',
+    });
+  }
+
+  // 3. Direct enterprise application launch (only if not already running in openWindows)
+  const appMatch = g.match(
+    /^(?:launch|start|open)\s+(?:the\s+)?(microsoft\s+outlook|outlook|microsoft\s+teams|teams|slack|google\s+chrome|chrome|microsoft\s+edge|edge|wireguard|notepad|calculator|calc|cmd\.exe|cmd|powershell\.exe|powershell)(?:\s+app)?[.?!]*$/i
+  );
+  if (appMatch?.[1] && !stepHistory.some((s) => s.action === 'launch_app')) {
+    const appName = appMatch[1].trim();
+    const alreadyOpen = openWindows.some(
+      (w) =>
+        w.title.toLowerCase().includes(appName.toLowerCase()) ||
+        w.processName.toLowerCase().includes(appName.toLowerCase().replace(/^microsoft\s+/, ''))
+    );
+    if (!alreadyOpen) {
+      return assessComputerUseRisk({
+        action: 'launch_app',
+        appName,
+        targetName: appName,
+        targetLabel: `Launch App: ${appName}`,
+        expectedOutcome: `Launches "${appName}" directly via native Rust allowlisted app launcher.`,
+        confidence: 0.96,
+        reasoning: `Target application "${appName}" is not currently open. Launching directly via safe Rust launch_app primitive.`,
+        providerUsed: 'cu10-direct-launch',
+      });
+    }
+  }
+
+  return null;
+}
+
+export function planContextMenuAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string,
+  stepHistory: ComputerUseStepHistoryEntry[] = [],
+  preferNativeInvoke?: boolean
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const m = goal.trim().match(
+    /^right[\s-]?click\s+(?:on\s+)?(?:the\s+)?(.+?)\s+(?:and|then|,)\s+(?:select|click|choose|press)\s+(?:the\s+)?["']?(.+?)["']?[.?!]*$/i
+  );
+  if (!m?.[1] || !m?.[2]) return null;
+  const targetPhrase = m[1].trim();
+  const menuPhrase = m[2].trim();
+
+  const didRightClick = stepHistory.some((s) => s.action === 'right_click');
+  const didMenuClick = stepHistory.some(
+    (s) =>
+      (s.action === 'click' || s.action === 'ui_invoke') &&
+      (s.targetLabel || '').toLowerCase().includes(menuPhrase.toLowerCase())
+  );
+
+  if (didRightClick && didMenuClick) {
+    return assessComputerUseRisk({
+      action: 'done',
+      windowTitle,
+      targetLabel: `Context Menu Action "${menuPhrase}" Complete`,
+      expectedOutcome: `Completed right-click "${targetPhrase}" -> "${menuPhrase}".`,
+      confidence: 0.96,
+      reasoning: `Both stages of right-click context menu workflow ("${targetPhrase}" -> "${menuPhrase}") have been executed.`,
+      providerUsed: 'cu10-context-menu',
+    });
+  }
+
+  if (!didRightClick) {
+    const tokens = targetPhrase
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 2);
+    const bestTarget = indexedUiTree
+      .filter((el) => el.isEnabled !== false)
+      .map((el) => {
+        const hits = tokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+        return { el, score: tokens.length ? hits / tokens.length : 0 };
+      })
+      .filter((x) => x.score >= 0.5)
+      .sort((a, b) => b.score - a.score)[0]?.el;
+    if (!bestTarget) return null;
+
+    return assessComputerUseRisk({
+      action: 'right_click',
+      x: bestTarget.cx,
+      y: bestTarget.cy,
+      displayBounds,
+      elementId: bestTarget.id,
+      snappedElement: bestTarget.name,
+      targetName: bestTarget.name,
+      controlType: bestTarget.controlType,
+      windowTitle,
+      targetLabel: `[#${bestTarget.id}] Right-Click "${bestTarget.name}" (Step 1/2 -> "${menuPhrase}")`,
+      expectedOutcome: `Opens context menu for "${bestTarget.name}" so "${menuPhrase}" can be selected.`,
+      confidence: 0.96,
+      reasoning: `Context-menu workflow Step 1/2: right-clicking "${bestTarget.name}" at (${bestTarget.cx}, ${bestTarget.cy}) to reveal "${menuPhrase}".`,
+      providerUsed: 'cu10-context-menu',
+    });
+  }
+
+  // Step 2: Select the context menu item from the newly opened MenuItem tree
+  const menuTokens = menuPhrase
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2);
+  const bestItem = indexedUiTree
+    .filter((el) => el.isEnabled !== false)
+    .map((el) => {
+      const ct = (el.controlType || '').toLowerCase();
+      const hits = menuTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+      const base = menuTokens.length ? hits / menuTokens.length : 0;
+      const menuBoost = ct === 'menuitem' ? 1.5 : 0.9;
+      return { el, score: base * menuBoost };
+    })
+    .filter((x) => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score)[0]?.el;
+  if (!bestItem) return null;
+
+  return assessComputerUseRisk({
+    action: preferNativeInvoke ? 'ui_invoke' : 'click',
+    x: bestItem.cx,
+    y: bestItem.cy,
+    displayBounds,
+    elementId: bestItem.id,
+    snappedElement: bestItem.name,
+    targetName: bestItem.name,
+    controlType: bestItem.controlType,
+    windowTitle,
+    targetLabel: `[#${bestItem.id}] Context Menu -> "${bestItem.name}" (Step 2/2)`,
+    expectedOutcome: `Executes context menu item "${bestItem.name}" on "${targetPhrase}".`,
+    confidence: 0.97,
+    reasoning: `Context-menu workflow Step 2/2: selecting "${bestItem.name}" (${bestItem.controlType}) from active context menu.`,
+    providerUsed: 'cu10-context-menu',
+  });
+}
+
 export function splitCompoundGoal(goal: string): string[] {
   const trimmed = goal.trim();
   if (!trimmed) return [];
@@ -1664,15 +1974,32 @@ export async function proposeComputerUseStep(
   const failedTargets = Array.isArray(params.failedTargets) ? params.failedTargets : [];
   const displayBounds = params.displayBounds;
 
-  // Computer-Use 9.0 — Stage 0.1: Safety-first Blocking Popup & Multi-Field Atomic Form Auto-Batcher
-  if (indexedUiTree.length > 0 && stepHistory.length === 0 && !stuck.isStuck) {
+  // Computer-Use 10.0 — Stage 0.1: Safety-first Blocking Popup, Context-Menu, File Dialog & Multi-Field Form Auto-Batcher
+  if (indexedUiTree.length > 0 && !stuck.isStuck) {
     const prePopup = detectBlockingPopup(params.goal, params.windowTitle, indexedUiTree, displayBounds);
     if (prePopup) {
       return prePopup;
     }
-    const formBatch = planMultiFieldFormBatch(params.goal, indexedUiTree, displayBounds, params.windowTitle);
-    if (formBatch) {
-      return formBatch;
+    const ctxAction = planContextMenuAction(
+      params.goal,
+      indexedUiTree,
+      displayBounds,
+      params.windowTitle,
+      stepHistory,
+      params.preferNativeInvoke
+    );
+    if (ctxAction) {
+      return ctxAction;
+    }
+    if (stepHistory.length === 0) {
+      const fileDialog = planFileDialogAction(params.goal, indexedUiTree, displayBounds, params.windowTitle);
+      if (fileDialog) {
+        return fileDialog;
+      }
+      const formBatch = planMultiFieldFormBatch(params.goal, indexedUiTree, displayBounds, params.windowTitle);
+      if (formBatch) {
+        return formBatch;
+      }
     }
   }
 
@@ -1778,6 +2105,14 @@ export async function proposeComputerUseStep(
     const popupAction = detectBlockingPopup(activeGoal, params.windowTitle, indexedUiTree, displayBounds);
     if (popupAction) {
       return { ...popupAction, ...clauseMeta };
+    }
+  }
+
+  // Computer-Use 10.0 — Stage 0.29: Direct Deep-Link URL / Safe App Launch / Screen-Stable Sync (runs before generic wait_for_ui)
+  if (!stuck.isStuck) {
+    const directLaunch = planDirectLaunchAction(activeGoal, openWindows, stepHistory);
+    if (directLaunch) {
+      return { ...directLaunch, ...clauseMeta };
     }
   }
 

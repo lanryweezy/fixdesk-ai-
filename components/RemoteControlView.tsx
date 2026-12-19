@@ -35,6 +35,8 @@ interface PendingComputerUseProposal {
     | 'batch'
     | 'focus_window'
     | 'window_action'
+    | 'launch_url'
+    | 'launch_app'
     | 'ui_invoke'
     | 'ui_toggle'
     | 'ui_set_value'
@@ -42,6 +44,7 @@ interface PendingComputerUseProposal {
     | 'ui_read_value'
     | 'paste_text'
     | 'wait_for_ui'
+    | 'wait_for_screen_stable'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -91,6 +94,8 @@ interface PendingComputerUseProposal {
   snappedElement?: string;
   windowTitle?: string;
   windowOp?: 'maximize' | 'minimize' | 'restore' | 'close';
+  url?: string;
+  appName?: string;
   targetName?: string;
   optionValue?: string;
   readValue?: string;
@@ -1284,6 +1289,24 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           windowOp: p.windowOp,
         });
         summary = `WINDOW_ACTION ${p.windowOp.toUpperCase()} "${p.windowTitle || p.targetName}"`;
+      } else if (p.action === 'launch_url' && (p.url || p.text)) {
+        sendCommand('robot-input-action', {
+          type: 'launch_url',
+          url: p.url || p.text,
+        });
+        summary = `LAUNCH_URL "${p.url || p.text}"`;
+      } else if (p.action === 'launch_app' && (p.appName || p.targetName)) {
+        sendCommand('robot-input-action', {
+          type: 'launch_app',
+          appName: p.appName || p.targetName,
+        });
+        summary = `LAUNCH_APP "${p.appName || p.targetName}"`;
+      } else if (p.action === 'wait_for_screen_stable') {
+        sendCommand('robot-input-action', {
+          type: 'wait_for_screen_stable',
+          timeoutMs: p.waitMs || 4000,
+        });
+        summary = `WAIT_FOR_SCREEN_STABLE (max ${p.waitMs || 4000}ms)`;
       } else if (p.action === 'ui_select' && (p.targetName || p.snappedElement) && p.optionValue) {
         sendCommand('robot-input-action', {
           type: 'ui_select',
@@ -2064,10 +2087,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 9.0 Co-Pilot
+                    Computer-Use 10.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Idempotent state checks, atomic form batching, native ui_select/window_action, popup guard, and 32-scenario verifier.
+                    File dialog auto-nav, context menus, zero-click launch_url/launch_app, screen stability, 23 Rust primitives & 36-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2157,7 +2180,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                         const report = await apiClient.runComputerUseBenchmark();
                         setCuBenchmark(report);
                         addToast(
-                          `Computer-Use 9.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
+                          `Computer-Use 10.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
                           report.scorePercent === 100 ? 'success' : 'info'
                         );
                       } catch (err) {
@@ -2168,7 +2191,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 9.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 10.0'}
                   </button>
                 </div>
 
@@ -2199,7 +2222,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        CU 9.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
+                        CU 10.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
                       </span>
                       <button
                         type="button"

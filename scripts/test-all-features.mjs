@@ -163,7 +163,7 @@ async function main() {
       `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
     );
 
-    const all20Actions = [
+    const all23Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
@@ -176,9 +176,12 @@ async function main() {
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
       { type: 'wait', durationMs: 300 },
       { type: 'wait_for_ui', windowTitle: 'Device Manager', timeoutMs: 4000 },
+      { type: 'wait_for_screen_stable', timeoutMs: 3000 },
       { type: 'batch', actions: [{ type: 'hotkey', keys: ['meta', 'r'] }, { type: 'wait', durationMs: 250 }, { type: 'type', text: 'ncpa.cpl', pressEnter: true }] },
       { type: 'focus_window', windowTitle: 'Microsoft Outlook' },
       { type: 'window_action', windowTitle: 'Microsoft Outlook', windowOp: 'maximize' },
+      { type: 'launch_url', url: 'https://portal.office.com' },
+      { type: 'launch_app', appName: 'Microsoft Teams' },
       { type: 'ui_invoke', targetName: 'Disconnect', controlType: 'Button' },
       { type: 'ui_toggle', targetName: 'Work Offline', controlType: 'ToggleSwitch' },
       { type: 'ui_set_value', targetName: 'Server Name', text: 'vpn.acme.com' },
@@ -186,11 +189,11 @@ async function main() {
       { type: 'ui_read_value', targetName: 'IPv4 Address' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all20Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all23Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 20 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 20 input primitives (incl. ui_select, ui_read_value, window_action, wait_for_ui, paste_text, focus_window, ui_invoke, ui_toggle, ui_set_value, batch)');
+    check(daemonLines.length === 23 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 23 input primitives (incl. launch_url, launch_app, wait_for_screen_stable, ui_select, ui_read_value, window_action, wait_for_ui, paste_text, focus_window, batch)');
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -258,8 +261,42 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 32 && cuBench.passedScenarios === 32 && cuBench.scorePercent === 100,
-      `Computer-Use 9.0 32-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 36 && cuBench.passedScenarios === 36 && cuBench.scorePercent === 100,
+      `Computer-Use 10.0 36-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+    );
+
+    const cuEpisode = await fetch(`${base}/api/ai/computer-use-episode`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        goal: 'Turn off WireGuard VPN',
+        platform: 'win32',
+        allowMediumAutoApprove: true,
+        stages: [
+          {
+            windowTitle: 'Google Chrome',
+            openWindows: [
+              { title: 'Google Chrome', processName: 'chrome', isForeground: true },
+              { title: 'WireGuard', processName: 'wireguard', isForeground: false },
+            ],
+            uiTree: [],
+          },
+          {
+            windowTitle: 'WireGuard',
+            openWindows: [{ title: 'WireGuard', processName: 'wireguard', isForeground: true }],
+            uiTree: [{ name: 'Disconnect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+          },
+          {
+            windowTitle: 'WireGuard',
+            openWindows: [{ title: 'WireGuard', processName: 'wireguard', isForeground: true }],
+            uiTree: [{ name: 'Connect WireGuard', controlType: 'Button', x: 0.6, y: 0.7, width: 0.12, height: 0.05, isEnabled: true }],
+          },
+        ],
+      }),
+    }).then((r) => r.json());
+    check(
+      cuEpisode.status === 'completed' && cuEpisode.stepsExecuted === 2 && Boolean(cuEpisode.compiledRecipe),
+      `Computer-Use 10.0 HTTP Autonomous Episode Runner (${cuEpisode.stepsExecuted} steps, compiled recipe="${cuEpisode.compiledRecipe?.name}")`
     );
 
     const cuOcrStep = await fetch(`${base}/api/ai/computer-use-step`, {

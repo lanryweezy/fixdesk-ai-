@@ -340,7 +340,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '9.0';
+  version: '10.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -349,7 +349,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 32-Scenario Computer-Use 9.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 36-Scenario Computer-Use 10.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -855,11 +855,125 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return `Verified native maximize "${winMax.windowTitle}" and UIA read-back "${readIp.readValue}"`;
   });
 
+  await runCase('CU-33', 'Zero-Click Direct launch_url / launch_app + Shell/XSS Safety Hard-Block', async () => {
+    const safeUrl = await proposeComputerUseStep(null, {
+      goal: 'Open https://portal.office.com',
+      platform: 'win32',
+    });
+    const badUrl = await proposeComputerUseStep(null, {
+      goal: 'Open javascript:alert(1)',
+      platform: 'win32',
+    });
+    const safeApp = await proposeComputerUseStep(null, {
+      goal: 'Launch Microsoft Teams',
+      platform: 'win32',
+      openWindows: [],
+    });
+    const badApp = await proposeComputerUseStep(null, {
+      goal: 'Launch cmd.exe',
+      platform: 'win32',
+      openWindows: [],
+    });
+    assert(safeUrl.action === 'launch_url' && safeUrl.riskLevel === 'low', `Safe launch_url failed: ${safeUrl.action}`);
+    assert(badUrl.blockedBySafety === true && badUrl.action === 'escalate', 'Must block javascript: URL');
+    assert(safeApp.action === 'launch_app' && safeApp.riskLevel === 'low', `Safe launch_app failed: ${safeApp.action}`);
+    assert(badApp.blockedBySafety === true && badApp.action === 'escalate', 'Must block cmd.exe launch_app');
+    return 'Approved https:// & Microsoft Teams launch while hard-blocking javascript: and cmd.exe';
+  });
+
+  await runCase('CU-34', 'Native Open/Save File Dialog Auto-Navigator (Direct Path Injection)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Attach C:\\Logs\\vpn-diagnostics.log',
+      platform: 'win32',
+      windowTitle: 'Open',
+      uiTree: [
+        { name: 'File name:', controlType: 'Edit', x: 0.25, y: 0.82, width: 0.45, height: 0.04, isEnabled: true },
+        { name: 'Open', controlType: 'Button', x: 0.75, y: 0.88, width: 0.1, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(
+      p.action === 'batch' &&
+        p.providerUsed === 'cu10-file-dialog' &&
+        p.chainedActions?.[0]?.type === 'paste_text' &&
+        p.chainedActions?.[0]?.text === 'C:\\Logs\\vpn-diagnostics.log' &&
+        p.chainedActions?.[0]?.pressEnter === true,
+      `File dialog auto-navigator failed: ${JSON.stringify(p)}`
+    );
+    return 'Injected full path directly into Open dialog File name: field via paste_text + Enter';
+  });
+
+  await runCase('CU-35', '2-Stage Right-Click Context Menu Workflow (Right-Click -> MenuItem)', async () => {
+    const goal = 'Right click Ethernet Adapter and select Disable';
+    const step1 = await proposeComputerUseStep(null, {
+      goal,
+      platform: 'win32',
+      uiTree: [{ name: 'Ethernet Adapter', controlType: 'ListItem', x: 0.2, y: 0.3, width: 0.25, height: 0.05, isEnabled: true }],
+      stepHistory: [],
+    });
+    assert(step1.action === 'right_click' && step1.providerUsed === 'cu10-context-menu', `Context menu Step 1 failed: ${step1.action}`);
+    const step2 = await proposeComputerUseStep(null, {
+      goal,
+      platform: 'win32',
+      preferNativeInvoke: true,
+      uiTree: [
+        { name: 'Ethernet Adapter', controlType: 'ListItem', x: 0.2, y: 0.3, width: 0.25, height: 0.05, isEnabled: true },
+        { name: 'Disable', controlType: 'MenuItem', x: 0.32, y: 0.36, width: 0.12, height: 0.03, isEnabled: true },
+        { name: 'Status', controlType: 'MenuItem', x: 0.32, y: 0.39, width: 0.12, height: 0.03, isEnabled: true },
+      ],
+      stepHistory: [{ action: 'right_click', x: step1.x, y: step1.y, targetLabel: step1.targetLabel, decision: 'approved' }],
+    });
+    assert(step2.action === 'ui_invoke' && step2.snappedElement === 'Disable' && step2.providerUsed === 'cu10-context-menu', `Context menu Step 2 failed: ${JSON.stringify(step2)}`);
+    return 'Executed 2-stage right_click -> native ui_invoke context MenuItem "Disable"';
+  });
+
+  await runCase('CU-36', 'Anti-Animation wait_for_screen_stable & Multi-Modal Recovery Hints', async () => {
+    const pStable = await proposeComputerUseStep(null, {
+      goal: 'Wait for screen to stabilize',
+      platform: 'win32',
+    });
+    assert(pStable.action === 'wait_for_screen_stable' && pStable.riskLevel === 'low', `wait_for_screen_stable failed: ${pStable.action}`);
+
+    let attempts = 0;
+    const ep = await runAutonomousComputerUseEpisode(
+      null,
+      { goal: 'Click Reconnect Tunnel', platform: 'win32', maxSteps: 4, allowMediumAutoApprove: true },
+      {
+        observe: async () =>
+          attempts < 2
+            ? {
+                windowTitle: 'VPN Client',
+                openWindows: [{ title: 'VPN Client', processName: 'vpn', isForeground: true }],
+                uiTree: [{ name: 'Reconnect Tunnel', controlType: 'Button', x: 0.5, y: 0.5, width: 0.12, height: 0.04, isEnabled: true }],
+                ocrBlocks: [],
+              }
+            : {
+                windowTitle: 'VPN Client - Connected',
+                openWindows: [{ title: 'VPN Client - Connected', processName: 'vpn', isForeground: true }],
+                uiTree: [{ name: 'Disconnect Tunnel', controlType: 'Button', x: 0.5, y: 0.5, width: 0.12, height: 0.04, isEnabled: true }],
+                ocrBlocks: [],
+              },
+        execute: async () => {
+          attempts += 1;
+          return attempts === 1
+            ? { ok: true, screenDiffPct: 0.05, localDiffPct: 0.1 }
+            : { ok: true, screenDiffPct: 16.5, localDiffPct: 32.0 };
+        },
+      }
+    );
+    assert(
+      ep.status === 'completed' &&
+        ep.trace[0]?.recoveryHint?.includes('double_click') &&
+        ep.trace[1]?.proposal.action === 'double_click',
+      `Adaptive recovery failed: ${JSON.stringify(ep.trace.map((t) => ({ a: t.proposal.action, h: t.recoveryHint })))}`
+    );
+    return 'Verified wait_for_screen_stable and live click -> double_click autonomous recovery';
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '9.0',
+    version: '10.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),
