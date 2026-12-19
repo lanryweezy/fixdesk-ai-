@@ -158,7 +158,10 @@ async function main() {
 
     const uiaRaw = spawnSync(inputExe, ['--ui-tree'], { encoding: 'utf8', timeout: 12000 }).stdout.trim();
     const uiaJson = JSON.parse(uiaRaw || '{"ok":false,"elements":[]}');
-    check(uiaJson.ok === true && Array.isArray(uiaJson.elements), `Rust fixdesk-input --ui-tree live OS Accessibility probe (${uiaJson.elements.length} live desktop elements)`);
+    check(
+      uiaJson.ok === true && Array.isArray(uiaJson.elements) && typeof uiaJson.displayBounds?.width === 'number',
+      `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
+    );
 
     const all16Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
@@ -251,8 +254,8 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 20 && cuBench.passedScenarios === 20 && cuBench.scorePercent === 100,
-      `Computer-Use 6.0 20-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 24 && cuBench.passedScenarios === 24 && cuBench.scorePercent === 100,
+      `Computer-Use 7.0 24-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuOcrStep = await fetch(`${base}/api/ai/computer-use-step`, {

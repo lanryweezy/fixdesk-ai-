@@ -63,6 +63,9 @@ interface PendingComputerUseProposal {
   y?: number;
   fromX?: number;
   fromY?: number;
+  displayBounds?: { x: number; y: number; width: number; height: number };
+  clauseIndex?: number;
+  totalClauses?: number;
   text?: string;
   pressEnter?: boolean;
   replaceExisting?: boolean;
@@ -2023,10 +2026,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 6.0 Co-Pilot
+                    Computer-Use 7.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    DPI-calibrated UIA invoke, native OCR, fast paste_text, multi-step GUI workflows, and 20-scenario verifier.
+                    Multi-monitor DPI UIA, compound clauses, scroll-to-find, native OCR, 1-click Undo, and 24-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2127,7 +2130,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 6.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 7.0'}
                   </button>
                 </div>
 
@@ -2485,34 +2488,62 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                 <div className="pt-2 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
                     <span>Trajectory ({copilotLog.length})</span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!apiClient || copilotLog.length === 0) return;
-                        try {
-                          const created = await apiClient.createComputerUseRecipe({
-                            name: copilotGoal.trim().slice(0, 60) || 'Saved AI Workflow',
-                            goalPattern: copilotGoal.trim() || 'desktop workflow',
-                            platform: copilotPlatform,
-                            steps: copilotLog.map((l) => ({
-                              type: l.action,
-                              label: l.targetLabel || l.summary,
-                              x: l.x,
-                              y: l.y,
-                              key: l.key,
-                              text: l.text,
-                            })),
-                          });
-                          setSavedRecipes((prev) => [created, ...prev]);
-                          addToast(`Saved reusable AI recipe "${created.name}"`, 'success');
-                        } catch (err) {
-                          addToast((err as Error).message, 'error');
-                        }
-                      }}
-                      className="text-[#111113] dark:text-white underline normal-case font-sans font-medium"
-                    >
-                      Save as AI Recipe
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const last = copilotLog[copilotLog.length - 1];
+                          if (!last) return;
+                          const isMac = copilotPlatform === 'darwin';
+                          if (['type', 'paste_text', 'ui_set_value'].includes(last.action)) {
+                            sendCommand('robot-input-action', {
+                              type: 'hotkey',
+                              modifiers: [isMac ? 'meta' : 'ctrl'],
+                              key: 'z',
+                            });
+                            addToast(`Sent Undo (${isMac ? 'Cmd+Z' : 'Ctrl+Z'})`, 'info');
+                          } else if (last.action === 'ui_toggle' && last.targetLabel) {
+                            const clean = last.targetLabel.replace(/^\[#\d+\]\s*/i, '').replace(/\s*\([^)]*\)\s*$/g, '').trim();
+                            sendCommand('robot-input-action', { type: 'ui_toggle', targetName: clean });
+                            addToast(`Re-toggled "${clean}"`, 'info');
+                          } else {
+                            sendCommand('robot-input-action', { type: 'key', key: 'Escape' });
+                            addToast('Sent Escape rollback to dismiss/cancel last UI step', 'info');
+                          }
+                        }}
+                        className="text-amber-700 dark:text-amber-400 underline normal-case font-sans font-medium"
+                      >
+                        Undo Last
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!apiClient || copilotLog.length === 0) return;
+                          try {
+                            const created = await apiClient.createComputerUseRecipe({
+                              name: copilotGoal.trim().slice(0, 60) || 'Saved AI Workflow',
+                              goalPattern: copilotGoal.trim() || 'desktop workflow',
+                              platform: copilotPlatform,
+                              steps: copilotLog.map((l) => ({
+                                type: l.action,
+                                label: l.targetLabel || l.summary,
+                                x: l.x,
+                                y: l.y,
+                                key: l.key,
+                                text: l.text,
+                              })),
+                            });
+                            setSavedRecipes((prev) => [created, ...prev]);
+                            addToast(`Saved reusable AI recipe "${created.name}"`, 'success');
+                          } catch (err) {
+                            addToast((err as Error).message, 'error');
+                          }
+                        }}
+                        className="text-[#111113] dark:text-white underline normal-case font-sans font-medium"
+                      >
+                        Save as AI Recipe
+                      </button>
+                    </div>
                   </div>
                   {typeof lastScreenDiffPct === 'number' && (
                     <div className="text-[10px] font-mono text-[#71717A]">

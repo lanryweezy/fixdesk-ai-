@@ -1620,6 +1620,7 @@ ipcMain.handle('get-ui-tree', async () => {
         resolve({
           ok: Boolean(parsed.ok),
           windowTitle: typeof parsed.windowTitle === 'string' ? parsed.windowTitle : '',
+          displayBounds: parsed.displayBounds || undefined,
           openWindows: Array.isArray(parsed.openWindows) ? parsed.openWindows : [],
           elements: Array.isArray(parsed.elements) ? parsed.elements : [],
         });

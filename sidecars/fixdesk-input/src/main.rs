@@ -611,20 +611,48 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
     }
 }
 
-fn dump_os_ui_tree(display_w: i32, display_h: i32) -> (String, Vec<serde_json::Value>) {
+fn dump_os_ui_tree(display_w: i32, display_h: i32) -> (String, serde_json::Value, Vec<serde_json::Value>) {
     let sw = display_w.max(1);
     let sh = display_h.max(1);
+    let default_bounds = serde_json::json!({ "x": 0, "y": 0, "width": sw, "height": sh });
     if cfg!(target_os = "windows") {
         let ps = format!(
             r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32FG {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex); }}' -ErrorAction SilentlyContinue
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int Left, Top, Right, Bottom; }}
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO {{ public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }}
+public class Win32FG {{
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+  [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+}}
+' -ErrorAction SilentlyContinue
 try {{ [Win32FG]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null }} catch {{}}
 $physW = [Win32FG]::GetSystemMetrics(0); $physH = [Win32FG]::GetSystemMetrics(1)
+$monX = 0; $monY = 0
 $sw = if ($physW -gt 0) {{ $physW }} else {{ {sw} }}
 $sh = if ($physH -gt 0) {{ $physH }} else {{ {sh} }}
 $hwnd = [Win32FG]::GetForegroundWindow()
+if ($hwnd -ne [IntPtr]::Zero) {{
+  try {{
+    $hMon = [Win32FG]::MonitorFromWindow($hwnd, 2)
+    if ($hMon -ne [IntPtr]::Zero) {{
+      $mi = New-Object MONITORINFO
+      $mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mi)
+      if ([Win32FG]::GetMonitorInfo($hMon, [ref]$mi)) {{
+        $mw = $mi.rcMonitor.Right - $mi.rcMonitor.Left
+        $mh = $mi.rcMonitor.Bottom - $mi.rcMonitor.Top
+        if ($mw -gt 0 -and $mh -gt 0) {{ $monX = $mi.rcMonitor.Left; $monY = $mi.rcMonitor.Top; $sw = $mw; $sh = $mh }}
+      }}
+    }}
+  }} catch {{}}
+}}
 $win = $null
 if ($hwnd -ne [IntPtr]::Zero) {{
   try {{ $win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd) }} catch {{}}
@@ -639,7 +667,7 @@ if ($null -eq $win) {{
     }}
   }} catch {{}}
 }}
-if ($null -eq $win) {{ Write-Output '{{"windowTitle":"","elements":[]}}'; exit 0 }}
+if ($null -eq $win) {{ Write-Output ('{{"windowTitle":"","displayBounds":{{"x":' + $monX + ',"y":' + $monY + ',"width":' + $sw + ',"height":' + $sh + '}},"elements":[]}}'); exit 0 }}
 $winTitle = [string]($win.Current.Name)
 $ctProp = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
 $types = @(
@@ -686,8 +714,8 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
       $out += [PSCustomObject]@{{
         name = $name.Substring(0, [Math]::Min($name.Length, 90))
         controlType = $ct
-        x = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.X / $sw)), 4)
-        y = [Math]::Round([Math]::Max(0, [Math]::Min(1, $r.Y / $sh)), 4)
+        x = [Math]::Round([Math]::Max(0, [Math]::Min(1, ($r.X - $monX) / $sw)), 4)
+        y = [Math]::Round([Math]::Max(0, [Math]::Min(1, ($r.Y - $monY) / $sh)), 4)
         width = [Math]::Round([Math]::Min(1, $r.Width / $sw), 4)
         height = [Math]::Round([Math]::Min(1, $r.Height / $sh), 4)
         isEnabled = [bool]$el.Current.IsEnabled
@@ -697,8 +725,8 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt 160; $i++) {{
     }}
   }} catch {{}}
 }}
-$payload = [PSCustomObject]@{{ windowTitle = $winTitle; elements = @($out) }}
-ConvertTo-Json -InputObject $payload -Depth 4 -Compress
+$payload = [PSCustomObject]@{{ windowTitle = $winTitle; displayBounds = [PSCustomObject]@{{ x = $monX; y = $monY; width = $sw; height = $sh }}; elements = @($out) }}
+ConvertTo-Json -InputObject $payload -Depth 5 -Compress
 "#
         );
         if let Ok(output) = std::process::Command::new("powershell")
@@ -712,12 +740,16 @@ ConvertTo-Json -InputObject $payload -Depth 4 -Compress
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let bounds = val
+                    .get("displayBounds")
+                    .cloned()
+                    .unwrap_or_else(|| default_bounds.clone());
                 let elems = val
                     .get("elements")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                return (title, elems);
+                return (title, bounds, elems);
             }
         }
     } else if cfg!(target_os = "macos") {
@@ -776,11 +808,11 @@ JSON.stringify({{ windowTitle: winTitle, elements: out }});
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                return (title, elems);
+                return (title, default_bounds, elems);
             }
         }
     }
-    (String::new(), Vec::new())
+    (String::new(), default_bounds, Vec::new())
 }
 
 fn escape_ps_single_quoted(input: &str) -> String {
@@ -1131,9 +1163,9 @@ fn main() {
     }
 
     if ui_tree {
-        // Item #11 + CU 5.0: Read native OS Accessibility elements + active window title + open desktop windows
+        // Item #11 + CU 7.0: Read native OS Accessibility elements + active monitor displayBounds + active window title + open desktop windows
         let (dw, dh) = enigo.main_display().unwrap_or((1920, 1080));
-        let (window_title, elements) = dump_os_ui_tree(dw, dh);
+        let (window_title, display_bounds, elements) = dump_os_ui_tree(dw, dh);
         let open_windows = list_os_windows();
         println!(
             "{}",
@@ -1141,6 +1173,7 @@ fn main() {
                 "ok": true,
                 "platform": std::env::consts::OS,
                 "display": [dw, dh],
+                "displayBounds": display_bounds,
                 "windowTitle": window_title,
                 "openWindows": open_windows,
                 "count": elements.len(),

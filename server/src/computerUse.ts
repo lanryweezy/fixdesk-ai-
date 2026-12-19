@@ -86,6 +86,13 @@ export interface ComputerUseStepHistoryEntry {
   reasoning?: string;
 }
 
+export interface DisplayBoundsBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ComputerUseProposal {
   action: ComputerUseActionType;
   requiresApproval: true;
@@ -102,6 +109,9 @@ export interface ComputerUseProposal {
   y?: number;
   fromX?: number;
   fromY?: number;
+  displayBounds?: DisplayBoundsBox;
+  clauseIndex?: number;
+  totalClauses?: number;
   text?: string;
   pressEnter?: boolean;
   replaceExisting?: boolean;
@@ -1009,6 +1019,75 @@ export function parameterizeStepText(raw: string | undefined): string | undefine
   return raw;
 }
 
+export function splitCompoundGoal(goal: string): string[] {
+  const trimmed = goal.trim();
+  if (!trimmed) return [];
+  // Protect quoted substrings while splitting on natural multi-step connectors
+  const quotes: string[] = [];
+  const masked = trimmed.replace(/["'][^"']+["']/g, (m) => {
+    quotes.push(m);
+    return `__Q${quotes.length - 1}__`;
+  });
+  const parts = masked
+    .split(/\s*(?:,\s*then\b|\band\s+then\b|\bafter\s+that\b|\bthen\b|->|;)\s*/i)
+    .map((p) => p.replace(/__Q(\d+)__/g, (_m, idx) => quotes[Number(idx)] || '').trim())
+    .filter((p) => p.length >= 3);
+  return parts.length >= 2 ? parts.slice(0, 6) : [trimmed];
+}
+
+export function computeRollbackAction(
+  lastStep: {
+    action: string;
+    targetLabel?: string;
+    targetName?: string;
+    controlType?: string;
+    scrollDeltaY?: number;
+  },
+  platform = 'win32'
+): {
+  type: string;
+  modifiers?: Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+  key?: string;
+  targetName?: string;
+  controlType?: string;
+  deltaY?: number;
+  summary: string;
+} {
+  const isMac = platform === 'darwin';
+  if (lastStep.action === 'type' || lastStep.action === 'paste_text' || lastStep.action === 'ui_set_value') {
+    return {
+      type: 'hotkey',
+      modifiers: [isMac ? 'meta' : 'ctrl'],
+      key: 'z',
+      summary: `Undo text entry (${isMac ? 'Cmd+Z' : 'Ctrl+Z'})`,
+    };
+  }
+  if (lastStep.action === 'ui_toggle' && (lastStep.targetName || lastStep.targetLabel)) {
+    const cleanName = (lastStep.targetName || lastStep.targetLabel || '')
+      .replace(/^\[#\d+\]\s*/i, '')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .trim();
+    return {
+      type: 'ui_toggle',
+      targetName: cleanName,
+      controlType: lastStep.controlType,
+      summary: `Re-toggle "${cleanName}" back to previous state`,
+    };
+  }
+  if (lastStep.action === 'scroll') {
+    return {
+      type: 'scroll',
+      deltaY: -(lastStep.scrollDeltaY || 5),
+      summary: 'Scroll back to previous viewport position',
+    };
+  }
+  return {
+    type: 'key',
+    key: 'Escape',
+    summary: 'Dismiss dialog or cancel last UI action (Escape)',
+  };
+}
+
 export async function proposeComputerUseStep(
   configOrKey: AiProviderConfig | string | null,
   params: {
@@ -1021,6 +1100,7 @@ export async function proposeComputerUseStep(
     lastScreenDiffPct?: number;
     lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
+    displayBounds?: DisplayBoundsBox;
     uiTree?: UiTreeElement[];
     ocrBlocks?: OcrTextBlock[];
     openWindows?: OpenDesktopWindow[];
@@ -1038,7 +1118,32 @@ export async function proposeComputerUseStep(
   const ocrBlocks = Array.isArray(params.ocrBlocks) ? params.ocrBlocks : [];
   const openWindows = Array.isArray(params.openWindows) ? params.openWindows : [];
   const failedTargets = Array.isArray(params.failedTargets) ? params.failedTargets : [];
-  const goalParams = extractGoalParameters(params.goal);
+  const displayBounds = params.displayBounds;
+
+  // Computer-Use 7.0: Compound Multi-Clause Goal Sequencer ("Type X into Box, then click Connect")
+  const clauses = splitCompoundGoal(params.goal);
+  const isCompound = clauses.length >= 2;
+  const nonScrollNonFocusSteps = stepHistory.filter(
+    (s) => !['scroll', 'focus_window', 'wait'].includes(s.action)
+  ).length;
+  if (isCompound && nonScrollNonFocusSteps >= clauses.length && !stuck.isStuck) {
+    return assessComputerUseRisk({
+      action: 'done',
+      windowTitle: params.windowTitle,
+      clauseIndex: clauses.length,
+      totalClauses: clauses.length,
+      targetLabel: 'Compound Goal Complete',
+      expectedOutcome: `All ${clauses.length} sequential clauses completed.`,
+      confidence: 0.95,
+      reasoning: `Completed all ${clauses.length} ordered clauses of compound goal: ${clauses.map((c, i) => `${i + 1}) ${c}`).join(' -> ')}.`,
+      providerUsed: 'cu7-compound-sequencer',
+    });
+  }
+  const activeGoal = isCompound ? clauses[Math.min(nonScrollNonFocusSteps, clauses.length - 1)] : params.goal;
+  const clauseMeta = isCompound
+    ? { clauseIndex: Math.min(nonScrollNonFocusSteps + 1, clauses.length), totalClauses: clauses.length }
+    : {};
+  const goalParams = extractGoalParameters(activeGoal);
 
   const isTargetBlacklisted = (cx: number, cy: number, label: string) =>
     failedTargets.some(
@@ -1147,11 +1252,12 @@ export async function proposeComputerUseStep(
   }
 
   // Computer-Use 6.0 — Stage 0.75: Keyboard-First Dialog Shortcuts (100% DPI/resolution-immune!)
-  if (/\b(dismiss|cancel|close)\s+(this\s+)?(popup|dialog|modal|window|menu)\b/i.test(params.goal) && stepHistory.length === 0) {
+  if (/\b(dismiss|cancel|close)\s+(this\s+)?(popup|dialog|modal|window|menu)\b/i.test(activeGoal) && (stepHistory.length === 0 || isCompound)) {
     return assessComputerUseRisk({
       action: 'key',
       key: 'Escape',
       windowTitle: params.windowTitle,
+      ...clauseMeta,
       targetLabel: 'Dismiss Dialog (Escape)',
       expectedOutcome: 'Closes the active popup/modal dialog cleanly using Escape.',
       confidence: 0.95,
@@ -1161,12 +1267,12 @@ export async function proposeComputerUseStep(
   }
 
   // Shared lexical tokenization for Stage-1 UIA and Stage-1.5 OCR grounding
-  const typeQuoteMatch = params.goal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
+  const typeQuoteMatch = activeGoal.match(/(?:type|enter|write|set|change|replace)\s+["']([^"']+)["']/i);
   const wantsType = Boolean(typeQuoteMatch);
   const textToType = typeQuoteMatch?.[1];
   const cleanGoalForMatch = wantsType
-    ? params.goal.replace(/(?:type|enter|write|set|change|replace)\s+["'][^"']+["']/i, '')
-    : params.goal;
+    ? activeGoal.replace(/(?:type|enter|write|set|change|replace)\s+["'][^"']+["']/i, '')
+    : activeGoal;
   const rawWords = cleanGoalForMatch
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -1252,9 +1358,11 @@ export async function proposeComputerUseStep(
             action: chosenAction,
             x: cx,
             y: cy,
+            displayBounds,
+            ...clauseMeta,
             text: textToType,
             replaceExisting,
-            pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(params.goal),
+            pressEnter: /\band\s+(?:press\s+)?enter\b|\bsubmit\b/i.test(activeGoal),
             elementId: best.el.id,
             snappedElement: best.el.name,
             targetName: best.el.name,
@@ -1300,6 +1408,8 @@ export async function proposeComputerUseStep(
           action: useNative ? nativeMode : 'click',
           x: cx,
           y: cy,
+          displayBounds,
+          ...clauseMeta,
           elementId: best.el.id,
           snappedElement: best.el.name,
           targetName: best.el.name,
@@ -1410,6 +1520,39 @@ export async function proposeComputerUseStep(
           providerUsed: 'os-ocr-tree',
         });
       }
+    }
+  }
+
+  // Computer-Use 7.0 — Stage 1.75: Smart Scroll-to-Find (automatically scrolls below the fold in scrollable panes when target isn't visible yet)
+  const scrollableWinRe = /\b(settings|chrome|edge|firefox|preferences|control panel|services|device manager|outlook|teams|slack)\b/i;
+  const looksLikeUiTargetGoal =
+    /\b(click|toggle|select|find|press|enable|disable|check|uncheck|reset|scroll)\b/i.test(activeGoal) &&
+    !wantsType;
+  const hasScrollableContext =
+    indexedUiTree.length >= 6 ||
+    ocrBlocks.length >= 6 ||
+    scrollableWinRe.test(params.windowTitle || '');
+  if (looksLikeUiTargetGoal && hasScrollableContext && !stuck.isStuck) {
+    const scrollSteps = stepHistory.filter((s) => s.action === 'scroll');
+    const lastScrollHitBottom =
+      scrollSteps.length > 0 &&
+      typeof scrollSteps[scrollSteps.length - 1].screenDiffPct === 'number' &&
+      scrollSteps[scrollSteps.length - 1].screenDiffPct! < 0.8;
+    if (scrollSteps.length < 3 && !lastScrollHitBottom) {
+      return assessComputerUseRisk({
+        action: 'scroll',
+        x: 0.5,
+        y: 0.5,
+        displayBounds,
+        ...clauseMeta,
+        scrollDeltaY: 5,
+        windowTitle: params.windowTitle,
+        targetLabel: `Scroll down to find "${activeGoal.slice(0, 48)}" (${scrollSteps.length + 1}/3)`,
+        expectedOutcome: 'Reveals below-the-fold UI controls so UIA/OCR can ground the target.',
+        confidence: 0.84,
+        reasoning: `Target for "${activeGoal}" is not visible in the current viewport (${indexedUiTree.length} UIA / ${ocrBlocks.length} OCR controls scanned). Scrolling down (probe ${scrollSteps.length + 1}/3) to reveal below-the-fold controls.`,
+        providerUsed: 'cu7-scroll-to-find',
+      });
     }
   }
 

@@ -395,12 +395,12 @@ describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', 
     expect(verifiedNoEffect.status).toBe('no_effect');
   });
 
-  it('Computer-Use 6.0: achieves 100% (20/20) across the full Computer-Use 6.0 capability benchmark (DPI-safe UIA, paste_text, keyboard-first, multi-step GUI workflows, OCR, self-healing & autonomous runner)', async () => {
+  it('Computer-Use 7.0: achieves 100% (24/24) across the full Computer-Use 7.0 capability benchmark (compound clauses, scroll-to-find, multi-monitor displayBounds, Undo rollback, DPI-safe UIA, paste_text, OCR & autonomous runner)', async () => {
     const report = await runComputerUseBenchmark();
     const failed = report.results.filter((r) => !r.passed);
     expect(failed).toEqual([]);
-    expect(report.totalScenarios).toBe(20);
-    expect(report.passedScenarios).toBe(20);
+    expect(report.totalScenarios).toBe(24);
+    expect(report.passedScenarios).toBe(24);
     expect(report.scorePercent).toBe(100);
   });
 });

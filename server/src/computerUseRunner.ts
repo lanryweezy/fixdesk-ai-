@@ -2,6 +2,7 @@ import { scrubPII } from '../../electron/commandSecurity';
 import type { AiProviderConfig } from './ai';
 import {
   assessComputerUseRisk,
+  computeRollbackAction,
   decomposeComputerUseGoal,
   detectStuckTrajectory,
   indexUiTreeForSoM,
@@ -11,6 +12,7 @@ import {
   proposeComputerUseStep,
   resolveSoMElementId,
   snapToNearestUiElement,
+  splitCompoundGoal,
   verifyComputerUseOutcome,
   type ComputerUseProposal,
   type ComputerUseStepHistoryEntry,
@@ -324,7 +326,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '6.0';
+  version: '7.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -333,7 +335,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 20-Scenario Computer-Use 6.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 24-Scenario Computer-Use 7.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -626,11 +628,79 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Completed 3-step VPN workflow: focus_window -> settle wait -> pb-dns-repair';
   });
 
+  await runCase('CU-21', 'Compound Multi-Clause Goal Sequencer (Type -> Click -> Done)', async () => {
+    const goal = 'Type "vpn-eu.acme.com" into Server Address, then click Connect';
+    assert(splitCompoundGoal(goal).length === 2, 'Expected 2 compound clauses');
+    const uiTree: UiTreeElement[] = [
+      { name: 'Server Address', controlType: 'Edit', x: 0.25, y: 0.35, width: 0.4, height: 0.04, isEnabled: true },
+      { name: 'Connect', controlType: 'Button', x: 0.7, y: 0.35, width: 0.1, height: 0.04, isEnabled: true },
+    ];
+    const p1 = await proposeComputerUseStep(null, { goal, platform: 'win32', uiTree, stepHistory: [] });
+    assert(p1.action === 'type' && p1.text === 'vpn-eu.acme.com' && p1.clauseIndex === 1 && p1.totalClauses === 2, `Clause 1 mismatch: ${p1.action}`);
+    const p2 = await proposeComputerUseStep(null, {
+      goal,
+      platform: 'win32',
+      uiTree,
+      stepHistory: [{ action: 'type', x: p1.x, y: p1.y, text: p1.text, decision: 'approved' }],
+    });
+    assert(p2.action === 'click' && p2.snappedElement === 'Connect' && p2.clauseIndex === 2, `Clause 2 mismatch: ${p2.action}`);
+    const p3 = await proposeComputerUseStep(null, {
+      goal,
+      platform: 'win32',
+      uiTree,
+      stepHistory: [
+        { action: 'type', x: p1.x, y: p1.y, decision: 'approved' },
+        { action: 'click', x: p2.x, y: p2.y, decision: 'approved' },
+      ],
+    });
+    assert(p3.action === 'done', `Expected done after clause 2, got ${p3.action}`);
+    return 'Sequenced 2-clause goal cleanly: type -> click Connect -> done';
+  });
+
+  await runCase('CU-22', 'Smart Scroll-to-Find Below-the-Fold Control Discovery', async () => {
+    const pScroll = await proposeComputerUseStep(null, {
+      goal: 'Click Network Reset button',
+      platform: 'win32',
+      windowTitle: 'Settings',
+      uiTree: [{ name: 'Status', controlType: 'Text', x: 0.1, y: 0.1, width: 0.2, height: 0.04 }],
+    });
+    assert(pScroll.action === 'scroll' && pScroll.providerUsed === 'cu7-scroll-to-find', `Expected scroll-to-find, got ${pScroll.action}`);
+    const pAtBottom = await proposeComputerUseStep(null, {
+      goal: 'Click Network Reset button',
+      platform: 'win32',
+      windowTitle: 'Settings',
+      uiTree: [{ name: 'Status', controlType: 'Text', x: 0.1, y: 0.1, width: 0.2, height: 0.04 }],
+      stepHistory: [{ action: 'scroll', screenDiffPct: 0.1 }],
+    });
+    assert(pAtBottom.action !== 'scroll', 'Must stop scrolling once viewport reaches bottom (diff < 0.8%)');
+    return 'Scrolled scrollable Settings pane and stopped cleanly at scroll bottom';
+  });
+
+  await runCase('CU-23', 'Multi-Monitor displayBounds Propagation (Monitor 2 Offset)', async () => {
+    const mon2 = { x: 1920, y: 0, width: 2560, height: 1440 };
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Click Save Settings',
+      platform: 'win32',
+      displayBounds: mon2,
+      uiTree: [{ name: 'Save Settings', controlType: 'Button', x: 0.8, y: 0.9, width: 0.1, height: 0.04, isEnabled: true }],
+    });
+    assert(p.action === 'click' && p.displayBounds?.x === 1920 && p.displayBounds?.width === 2560, 'Monitor 2 displayBounds lost');
+    return 'Preserved Monitor 2 displayBounds (x=1920, 2560x1440) on UIA click proposal';
+  });
+
+  await runCase('CU-24', 'Deterministic Action Rollback / Undo Engine', () => {
+    const uType = computeRollbackAction({ action: 'type', text: 'wrong' } as any, 'win32');
+    const uToggle = computeRollbackAction({ action: 'ui_toggle', targetName: 'Work Offline', controlType: 'ToggleSwitch' }, 'win32');
+    const uClick = computeRollbackAction({ action: 'click' }, 'win32');
+    assert(uType.type === 'hotkey' && uType.key === 'z' && uToggle.type === 'ui_toggle' && uClick.type === 'key' && uClick.key === 'Escape', 'Rollback mismatch');
+    return 'Verified Ctrl+Z text undo, re-toggle rollback, and Escape modal dismiss';
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '6.0',
+    version: '7.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),

@@ -2628,6 +2628,7 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
         lastScreenDiffPct,
         lastLocalDiffPct,
         screenResolution,
+        displayBounds,
         uiTree,
         ocrBlocks,
         openWindows,
@@ -2655,6 +2656,10 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
           typeof screenResolution.width === 'number' &&
           typeof screenResolution.height === 'number'
             ? { width: screenResolution.width, height: screenResolution.height }
+            : undefined,
+        displayBounds:
+          displayBounds && typeof displayBounds.width === 'number' && typeof displayBounds.height === 'number'
+            ? displayBounds
             : undefined,
         uiTree: Array.isArray(uiTree) ? uiTree : undefined,
         ocrBlocks: Array.isArray(ocrBlocks) ? ocrBlocks : undefined,

@@ -663,6 +663,7 @@ export class FixDeskApiClient {
     lastScreenDiffPct?: number;
     lastLocalDiffPct?: number;
     screenResolution?: { width: number; height: number };
+    displayBounds?: { x: number; y: number; width: number; height: number };
     uiTree?: Array<{
       id?: number;
       name: string;
@@ -718,6 +719,9 @@ export class FixDeskApiClient {
       y?: number;
       fromX?: number;
       fromY?: number;
+      displayBounds?: { x: number; y: number; width: number; height: number };
+      clauseIndex?: number;
+      totalClauses?: number;
       text?: string;
       pressEnter?: boolean;
       replaceExisting?: boolean;
@@ -761,7 +765,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '6.0';
+      version: '7.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;

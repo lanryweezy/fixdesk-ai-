@@ -41,8 +41,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [isQueuing, setIsQueuing] = useState(false);
   const [showInstallCmd, setShowInstallCmd] = useState(false);
 
-  // Enterprise RMM tabs: Overview/Playbooks, Live Terminal, Patch Management
-  const [inspectorTab, setInspectorTab] = useState<'overview' | 'terminal' | 'patches'>('overview');
+  // Enterprise RMM tabs: Overview/Playbooks, Live Terminal, Patch Management, AI Computer-Use 7.0
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'terminal' | 'patches' | 'computer_use'>('overview');
+  const [cuGoal, setCuGoal] = useState('Fix Outlook stuck in Work Offline mode');
+  const [isRunningCu, setIsRunningCu] = useState(false);
+  const [cuRunResult, setCuRunResult] = useState<{
+    subTasks: Array<{ id: string; title: string; checkpoint: string }>;
+    plannedSteps: Array<{
+      step: number;
+      action: string;
+      targetLabel?: string;
+      riskLevel: string;
+      providerUsed: string;
+      reasoning: string;
+    }>;
+    queuedPlaybooks: Array<{ playbookId: string; commandCount: number }>;
+  } | null>(null);
   const [terminalLines, setTerminalLines] = useState<Array<{ kind: 'in' | 'out' | 'err'; text: string }>>([]);
   const [terminalInput, setTerminalInput] = useState('');
   const [terminalHistory, setTerminalHistory] = useState<string[]>([]);
@@ -595,13 +609,13 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     </div>
 
                     {/* Inspector Mode Tabs */}
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B]">
-                      {(['overview', 'terminal', 'patches'] as const).map((tab) => (
+                    <div className="grid grid-cols-4 gap-1 p-0.5 rounded-md bg-[#F4F3EF] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B]">
+                      {(['overview', 'computer_use', 'terminal', 'patches'] as const).map((tab) => (
                         <button
                           key={tab}
                           type="button"
                           onClick={() => setInspectorTab(tab)}
-                          className={`py-1 px-2 rounded text-[11px] font-medium capitalize transition-colors ${
+                          className={`py-1 px-1.5 rounded text-[10px] font-medium transition-colors ${
                             inspectorTab === tab
                               ? 'bg-white dark:bg-[#111113] text-[#111113] dark:text-white shadow-sm'
                               : 'text-[#71717A]'
@@ -609,13 +623,121 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         >
                           {tab === 'overview'
                             ? 'Playbooks'
+                            : tab === 'computer_use'
+                            ? 'AI Control'
                             : tab === 'terminal'
-                            ? 'Live Terminal'
+                            ? 'Terminal'
                             : `Patches (${devicePatches.length})`}
                         </button>
                       ))}
                     </div>
                   </div>
+
+                  {inspectorTab === 'computer_use' && (
+                    <div className="mt-3 flex-1 overflow-y-auto space-y-3">
+                      <div className="text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
+                        Run headless Computer-Use 7.0 planning &amp; automated OS playbook dispatch on{' '}
+                        <span className="font-mono text-[#111113] dark:text-[#F4F4F5]">
+                          {selectedDevice.hostname}
+                        </span>
+                        .
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          'Fix Outlook stuck in Work Offline mode',
+                          'Reconnect WireGuard VPN client',
+                          'Open Device Manager to check webcam driver',
+                        ].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setCuGoal(preset)}
+                            className="px-2 py-0.5 text-[10px] rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] hover:border-[#111113] dark:hover:border-white"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={cuGoal}
+                          onChange={(e) => setCuGoal(e.target.value)}
+                          placeholder="Describe multi-step desktop fix goal..."
+                          className="flex-1 px-2.5 py-1.5 text-xs bg-[#FAF9F7] dark:bg-[#18181B] border border-[#E6E5E0] dark:border-[#26262B] rounded-md text-[#111113] dark:text-[#F4F4F5] outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={isRunningCu || !cuGoal.trim()}
+                          onClick={async () => {
+                            if (!apiClient || !selectedDevice) return;
+                            setIsRunningCu(true);
+                            try {
+                              const res = await apiClient.runDeviceComputerUse(
+                                selectedDevice.id,
+                                cuGoal.trim(),
+                                4
+                              );
+                              setCuRunResult(res);
+                              addToast(
+                                `Planned ${res.plannedSteps.length} step(s), queued ${res.queuedPlaybooks.length} OS playbook(s)`,
+                                'success'
+                              );
+                              void loadCommands(selectedDevice.id);
+                            } catch (err) {
+                              addToast((err as Error).message, 'error');
+                            } finally {
+                              setIsRunningCu(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-[#111113] dark:bg-white text-white dark:text-[#09090B] rounded-md text-xs font-medium disabled:opacity-40 shrink-0"
+                        >
+                          {isRunningCu ? 'Planning...' : 'Run AI Plan'}
+                        </button>
+                      </div>
+
+                      {cuRunResult && (
+                        <div className="space-y-2.5">
+                          {cuRunResult.queuedPlaybooks.length > 0 && (
+                            <div className="p-2.5 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 text-[11px] font-mono text-emerald-800 dark:text-emerald-300">
+                              Queued OS Playbooks:{' '}
+                              {cuRunResult.queuedPlaybooks
+                                .map((p) => `${p.playbookId} (${p.commandCount} cmds)`)
+                                .join(', ')}
+                            </div>
+                          )}
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                              Planned Computer-Use Steps ({cuRunResult.plannedSteps.length})
+                            </div>
+                            {cuRunResult.plannedSteps.map((s) => (
+                              <div
+                                key={s.step}
+                                className="p-2.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-[#FAF9F7] dark:bg-[#18181B] space-y-1 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                                  <span className="font-semibold text-[#111113] dark:text-white uppercase">
+                                    Step {s.step}: {s.action}
+                                  </span>
+                                  <span className="text-[#71717A]">
+                                    {s.riskLevel} · {s.providerUsed}
+                                  </span>
+                                </div>
+                                {s.targetLabel && (
+                                  <div className="text-[11px] font-medium text-[#111113] dark:text-[#F4F4F5]">
+                                    {s.targetLabel}
+                                  </div>
+                                )}
+                                <div className="text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
+                                  {s.reasoning}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {inspectorTab === 'overview' && (
                     <>
