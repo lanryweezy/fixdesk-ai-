@@ -42,9 +42,12 @@ interface PendingComputerUseProposal {
     | 'ui_set_value'
     | 'ui_select'
     | 'ui_read_value'
+    | 'ui_expand_tree'
+    | 'read_clipboard'
     | 'paste_text'
     | 'wait_for_ui'
     | 'wait_for_screen_stable'
+    | 'hover'
     | 'click'
     | 'double_click'
     | 'right_click'
@@ -1322,6 +1325,25 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           controlType: p.controlType,
         });
         summary = `UI_READ_VALUE "${p.targetName || p.snappedElement}"${p.readValue ? ` = "${p.readValue}"` : ''}`;
+      } else if (p.action === 'ui_expand_tree' && (p.targetName || p.snappedElement)) {
+        sendCommand('robot-input-action', {
+          type: 'ui_expand_tree',
+          targetName: p.targetName || p.snappedElement,
+        });
+        summary = `UI_EXPAND_TREE "${p.targetName || p.snappedElement}"`;
+      } else if (p.action === 'read_clipboard') {
+        sendCommand('robot-input-action', {
+          type: 'read_clipboard',
+        });
+        summary = 'READ_CLIPBOARD (secret-redacted)';
+      } else if (p.action === 'hover' && typeof p.x === 'number' && typeof p.y === 'number') {
+        sendCommand('robot-input-action', {
+          type: 'hover',
+          x: p.x,
+          y: p.y,
+          durationMs: p.waitMs || 450,
+        });
+        summary = `HOVER (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`;
       } else if (p.action === 'ui_invoke' && (p.targetName || p.snappedElement)) {
         sendCommand('robot-input-action', {
           type: 'ui_invoke',
@@ -2087,10 +2109,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 10.0 Co-Pilot
+                    Computer-Use 11.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    File dialog auto-nav, context menus, zero-click launch_url/launch_app, screen stability, 23 Rust primitives & 36-scenario verifier.
+                    Tree/tab nav, semantic drag/slider, hover, redacted clipboard read, post-condition assertions, 26 Rust primitives & 40-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2180,7 +2202,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                         const report = await apiClient.runComputerUseBenchmark();
                         setCuBenchmark(report);
                         addToast(
-                          `Computer-Use 10.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
+                          `Computer-Use 11.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
                           report.scorePercent === 100 ? 'success' : 'info'
                         );
                       } catch (err) {
@@ -2191,7 +2213,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 10.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 11.0'}
                   </button>
                 </div>
 
@@ -2222,7 +2244,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        CU 10.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
+                        CU 11.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
                       </span>
                       <button
                         type="button"

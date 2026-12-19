@@ -19,9 +19,12 @@ export type ComputerUseActionType =
   | 'ui_set_value'
   | 'ui_select'
   | 'ui_read_value'
+  | 'ui_expand_tree'
+  | 'read_clipboard'
   | 'paste_text'
   | 'wait_for_ui'
   | 'wait_for_screen_stable'
+  | 'hover'
   | 'click'
   | 'double_click'
   | 'right_click'
@@ -73,6 +76,9 @@ export interface ComputerUseMicroAction {
     | 'launch_app'
     | 'ui_select'
     | 'ui_read_value'
+    | 'ui_expand_tree'
+    | 'read_clipboard'
+    | 'hover'
     | 'window_action';
   x?: number;
   y?: number;
@@ -552,6 +558,9 @@ export function assessComputerUseRisk(
       'focus_window',
       'window_action',
       'ui_read_value',
+      'ui_expand_tree',
+      'read_clipboard',
+      'hover',
       'ui_invoke',
       'ui_toggle',
       'click',
@@ -1873,6 +1882,300 @@ export function planContextMenuAction(
   });
 }
 
+export function planTreeOrTabNavigation(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string,
+  preferNativeInvoke?: boolean
+): ComputerUseProposal | null {
+  if (!indexedUiTree.length) return null;
+  const g = goal.trim();
+
+  // 1. Hierarchical Tree Path ("Expand Network adapters > Intel Wi-Fi 6" or "Navigate Windows Logs > Application")
+  if (g.includes('>')) {
+    const cleaned = g
+      .replace(/^(?:expand|navigate|open|go\s+to|select|click)\s+(?:to\s+)?(?:the\s+)?/i, '')
+      .replace(/\s+in\s+[a-zA-Z0-9 _-]+$/i, '')
+      .trim();
+    const segments = cleaned
+      .split(/\s*>\s*/)
+      .map((s) => s.replace(/[.?!]+$/, '').trim())
+      .filter((s) => s.length >= 2);
+    if (segments.length >= 2) {
+      const leafPhrase = segments[segments.length - 1];
+      const leafTokens = leafPhrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+      const leafMatch = indexedUiTree.find((el) => {
+        if (el.isEnabled === false) return false;
+        const hits = leafTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+        return leafTokens.length > 0 && hits / leafTokens.length >= 0.6;
+      });
+      if (leafMatch) {
+        return assessComputerUseRisk({
+          action: preferNativeInvoke ? 'ui_invoke' : 'click',
+          x: leafMatch.cx,
+          y: leafMatch.cy,
+          displayBounds,
+          elementId: leafMatch.id,
+          snappedElement: leafMatch.name,
+          targetName: leafMatch.name,
+          controlType: leafMatch.controlType,
+          windowTitle,
+          targetLabel: `[#${leafMatch.id}] Tree Leaf "${leafMatch.name}"`,
+          expectedOutcome: `Selects leaf tree item "${leafMatch.name}" in path "${segments.join(' > ')}".`,
+          confidence: 0.96,
+          reasoning: `Leaf node "${leafMatch.name}" is already visible in UIA tree; selecting it directly.`,
+          providerUsed: 'cu11-tree-navigator',
+        });
+      }
+
+      // Leaf not visible yet -> expand the deepest visible ancestor TreeItem
+      for (let idx = segments.length - 2; idx >= 0; idx--) {
+        const parentPhrase = segments[idx];
+        const parentTokens = parentPhrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+        const parentMatch = indexedUiTree
+          .filter((el) => el.isEnabled !== false)
+          .map((el) => {
+            const ct = (el.controlType || '').toLowerCase();
+            const hits = parentTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+            const base = parentTokens.length ? hits / parentTokens.length : 0;
+            const treeBoost = ct === 'treeitem' ? 1.5 : 0.9;
+            return { el, score: base * treeBoost };
+          })
+          .filter((x) => x.score >= 0.6)
+          .sort((a, b) => b.score - a.score)[0]?.el;
+        if (parentMatch) {
+          return assessComputerUseRisk({
+            action: 'ui_expand_tree',
+            targetName: parentMatch.name,
+            controlType: parentMatch.controlType,
+            x: parentMatch.cx,
+            y: parentMatch.cy,
+            displayBounds,
+            elementId: parentMatch.id,
+            snappedElement: parentMatch.name,
+            windowTitle,
+            targetLabel: `[#${parentMatch.id}] Expand Tree "${parentMatch.name}" -> "${leafPhrase}"`,
+            expectedOutcome: `Expands collapsed tree branch "${parentMatch.name}" via UIA ExpandCollapsePattern to reveal "${leafPhrase}".`,
+            confidence: 0.97,
+            reasoning: `Leaf "${leafPhrase}" is not yet visible. Expanding parent tree node "${parentMatch.name}" natively via ui_expand_tree.`,
+            providerUsed: 'cu11-tree-navigator',
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Tab-Strip Navigation ("Switch to Security tab" / "Open Details tab")
+  const tabMatch = g.match(/^(?:switch\s+to|open|select|click|go\s+to)\s+(?:the\s+)?["']?([a-zA-Z0-9 _&/-]+?)["']?\s+tab[.?!]*$/i);
+  if (tabMatch?.[1]) {
+    const tabTokens = tabMatch[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+    const tabEl = indexedUiTree
+      .filter((el) => el.isEnabled !== false && (el.controlType || '').toLowerCase() === 'tabitem')
+      .map((el) => {
+        const hits = tabTokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+        return { el, score: tabTokens.length ? hits / tabTokens.length : 0 };
+      })
+      .filter((x) => x.score >= 0.5)
+      .sort((a, b) => b.score - a.score)[0]?.el;
+    if (tabEl) {
+      return assessComputerUseRisk({
+        action: preferNativeInvoke ? 'ui_invoke' : 'click',
+        x: tabEl.cx,
+        y: tabEl.cy,
+        displayBounds,
+        elementId: tabEl.id,
+        snappedElement: tabEl.name,
+        targetName: tabEl.name,
+        controlType: tabEl.controlType,
+        windowTitle,
+        targetLabel: `[#${tabEl.id}] Tab "${tabEl.name}"`,
+        expectedOutcome: `Switches active panel to the "${tabEl.name}" tab.`,
+        confidence: 0.97,
+        reasoning: `Grounded TabItem "${tabEl.name}" in live UIA strip at (${tabEl.cx}, ${tabEl.cy}).`,
+        providerUsed: 'cu11-tab-navigator',
+      });
+    }
+  }
+
+  return null;
+}
+
+export function planDragOrSliderAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  ocrBlocks: OcrTextBlock[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  const g = goal.trim();
+
+  // 1. Precision Slider Control ("Set Speaker Volume slider to 75%")
+  const sliderMatch = g.match(/^(?:set|move|adjust|drag)\s+(?:the\s+)?(.+?)\s+slider\s+to\s+(\d{1,3})\s*%?[.?!]*$/i);
+  if (sliderMatch?.[1] && sliderMatch?.[2] && indexedUiTree.length > 0) {
+    const pct = Math.max(0, Math.min(100, Number(sliderMatch[2])));
+    const tokens = sliderMatch[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+    const slider = indexedUiTree
+      .filter((el) => el.isEnabled !== false && (el.controlType || '').toLowerCase() === 'slider')
+      .map((el) => {
+        const hits = tokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length;
+        return { el, score: tokens.length ? hits / tokens.length : 0 };
+      })
+      .filter((x) => x.score >= 0.5)
+      .sort((a, b) => b.score - a.score)[0]?.el;
+    if (slider) {
+      const targetX = Number(clamp01(slider.x + (pct / 100) * slider.width).toFixed(4));
+      return assessComputerUseRisk({
+        action: 'click',
+        x: targetX,
+        y: slider.cy,
+        displayBounds,
+        elementId: slider.id,
+        snappedElement: slider.name,
+        targetName: slider.name,
+        controlType: slider.controlType,
+        windowTitle,
+        targetLabel: `[#${slider.id}] Set "${slider.name}" Slider -> ${pct}%`,
+        expectedOutcome: `Moves "${slider.name}" slider thumb precisely to ${pct}% (${targetX}, ${slider.cy}).`,
+        confidence: 0.96,
+        reasoning: `Computed exact track coordinate (${targetX}, ${slider.cy}) for ${pct}% on Slider "${slider.name}" (x=${slider.x}, w=${slider.width}).`,
+        providerUsed: 'cu11-slider-control',
+      });
+    }
+  }
+
+  // 2. Semantic Drag-and-Drop ("Drag vpn.log onto Support Folder")
+  const dragMatch = g.match(/^drag\s+(?:the\s+)?["']?(.+?)["']?\s+(?:to|onto|into)\s+(?:the\s+)?["']?(.+?)["']?[.?!]*$/i);
+  if (dragMatch?.[1] && dragMatch?.[2]) {
+    const findPoint = (phrase: string): { x: number; y: number; name: string } | null => {
+      const toks = phrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+      if (!toks.length) return null;
+      const uia = indexedUiTree
+        .filter((el) => el.isEnabled !== false)
+        .map((el) => ({ el, score: toks.filter((t) => fuzzyTokenMatchesText(t, el.name)).length / toks.length }))
+        .filter((x) => x.score >= 0.5)
+        .sort((a, b) => b.score - a.score)[0]?.el;
+      if (uia) return { x: uia.cx, y: uia.cy, name: uia.name };
+      const ocr = ocrBlocks.find((b) => toks.every((t) => fuzzyTokenMatchesText(t, b.text)));
+      if (ocr) return { x: Number(clamp01(ocr.x + ocr.width / 2).toFixed(4)), y: Number(clamp01(ocr.y + ocr.height / 2).toFixed(4)), name: ocr.text };
+      return null;
+    };
+    const src = findPoint(dragMatch[1].trim());
+    const dst = findPoint(dragMatch[2].trim());
+    if (src && dst && Math.hypot(src.x - dst.x, src.y - dst.y) > 0.01) {
+      return assessComputerUseRisk({
+        action: 'drag',
+        fromX: src.x,
+        fromY: src.y,
+        x: dst.x,
+        y: dst.y,
+        displayBounds,
+        windowTitle,
+        targetLabel: `Drag "${src.name}" -> "${dst.name}"`,
+        expectedOutcome: `Drags "${src.name}" smoothly from (${src.x}, ${src.y}) onto "${dst.name}" (${dst.x}, ${dst.y}).`,
+        confidence: 0.96,
+        reasoning: `Semantically grounded both drag source "${src.name}" and drop target "${dst.name}" in live screen tree.`,
+        providerUsed: 'cu11-semantic-drag',
+      });
+    }
+  }
+
+  return null;
+}
+
+export function planHoverAction(
+  goal: string,
+  indexedUiTree: IndexedUiElement[],
+  ocrBlocks: OcrTextBlock[],
+  displayBounds?: DisplayBoundsBox,
+  windowTitle?: string
+): ComputerUseProposal | null {
+  const m = goal.trim().match(/^hover\s+(?:over\s+)?(?:the\s+)?["']?(.+?)["']?[.?!]*$/i);
+  if (!m?.[1]) return null;
+  const tokens = m[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  if (!tokens.length) return null;
+
+  const uia = indexedUiTree
+    .filter((el) => el.isEnabled !== false)
+    .map((el) => ({ el, score: tokens.filter((t) => fuzzyTokenMatchesText(t, el.name)).length / tokens.length }))
+    .filter((x) => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score)[0]?.el;
+  if (uia) {
+    return assessComputerUseRisk({
+      action: 'hover',
+      x: uia.cx,
+      y: uia.cy,
+      waitMs: 450,
+      displayBounds,
+      elementId: uia.id,
+      snappedElement: uia.name,
+      targetName: uia.name,
+      controlType: uia.controlType,
+      windowTitle,
+      targetLabel: `[#${uia.id}] Hover "${uia.name}"`,
+      expectedOutcome: `Hovers cursor over "${uia.name}" for 450ms to reveal hidden flyout menus or row actions.`,
+      confidence: 0.96,
+      reasoning: `Grounded hover target "${uia.name}" at (${uia.cx}, ${uia.cy}) via native UIA.`,
+      providerUsed: 'cu11-hover-reveal',
+    });
+  }
+  const ocr = ocrBlocks.find((b) => tokens.every((t) => fuzzyTokenMatchesText(t, b.text)));
+  if (ocr) {
+    const cx = Number(clamp01(ocr.x + ocr.width / 2).toFixed(4));
+    const cy = Number(clamp01(ocr.y + ocr.height / 2).toFixed(4));
+    return assessComputerUseRisk({
+      action: 'hover',
+      x: cx,
+      y: cy,
+      waitMs: 450,
+      displayBounds,
+      windowTitle,
+      targetLabel: `Hover "${ocr.text}" (OCR)`,
+      expectedOutcome: `Hovers cursor over "${ocr.text}" to reveal flyout menu or tooltip.`,
+      confidence: 0.9,
+      reasoning: `Grounded hover target "${ocr.text}" at (${cx}, ${cy}) via native OCR.`,
+      providerUsed: 'cu11-hover-reveal',
+    });
+  }
+  return null;
+}
+
+export function planClipboardExtractAction(
+  goal: string,
+  platform: string,
+  stepHistory: ComputerUseStepHistoryEntry[]
+): ComputerUseProposal | null {
+  const g = goal.trim();
+  if (stepHistory.some((s) => s.action === 'read_clipboard')) return null;
+  if (/^(?:read|get|inspect|extract)\s+(?:the\s+)?clipboard(?:\s+(?:contents|text|value))?[.?!]*$/i.test(g)) {
+    return assessComputerUseRisk({
+      action: 'read_clipboard',
+      targetLabel: 'Read OS Clipboard (PII-Redacted)',
+      expectedOutcome: 'Reads current clipboard text via native Rust read_clipboard with automatic PII redaction.',
+      confidence: 0.97,
+      reasoning: 'Extracts clipboard text directly via native read_clipboard primitive without screen OCR.',
+      providerUsed: 'cu11-clipboard-read',
+    });
+  }
+  if (/^copy\s+(?:and\s+read\s+)?(?:the\s+)?(?:selected\s+text|error\s+message|dialog\s+text|output)[.?!]*$/i.test(g)) {
+    const mod = platform === 'darwin' ? 'meta' : 'ctrl';
+    return assessComputerUseRisk({
+      action: 'batch',
+      chainedActions: [
+        { type: 'hotkey', keys: [mod, 'c'] },
+        { type: 'wait', durationMs: 120 },
+        { type: 'read_clipboard' },
+      ],
+      targetLabel: `Copy (${mod === 'meta' ? 'Cmd+C' : 'Ctrl+C'}) & Read Clipboard`,
+      expectedOutcome: 'Copies active selection/dialog text to clipboard and reads it back cleanly.',
+      confidence: 0.95,
+      reasoning: 'Atomic copy-and-read batch captures selectable dialog/terminal text when UIA ValuePattern is unavailable.',
+      providerUsed: 'cu11-clipboard-read',
+    });
+  }
+  return null;
+}
+
 export function splitCompoundGoal(goal: string): string[] {
   const trimmed = goal.trim();
   if (!trimmed) return [];
@@ -2150,6 +2453,14 @@ export async function proposeComputerUseStep(
     }
   }
 
+  // Computer-Use 11.0 — Stage 0.42: Native Clipboard Read & Copy-Extract
+  if (!stuck.isStuck) {
+    const clipAct = planClipboardExtractAction(activeGoal, params.platform, stepHistory);
+    if (clipAct) {
+      return { ...clipAct, ...clauseMeta };
+    }
+  }
+
   // Computer-Use 9.0 — Stage 0.45: Structured UIA Value Read-Back ("Read IPv4 Address")
   if (indexedUiTree.length > 0 && !stuck.isStuck && !stepHistory.some((s) => s.action === 'ui_read_value')) {
     const readValAction = planUiReadValueAction(activeGoal, indexedUiTree, params.windowTitle);
@@ -2228,6 +2539,40 @@ export async function proposeComputerUseStep(
     }
     return [w];
   });
+
+  // Computer-Use 11.0 — Stage 0.83: Tree-View Expansion, Tab-Strip, Semantic Drag/Slider & Hover-to-Reveal
+  if ((indexedUiTree.length > 0 || ocrBlocks.length > 0) && !stuck.isStuck) {
+    const treeOrTab = planTreeOrTabNavigation(
+      activeGoal,
+      indexedUiTree,
+      displayBounds,
+      params.windowTitle,
+      params.preferNativeInvoke
+    );
+    if (treeOrTab) {
+      return { ...treeOrTab, ...clauseMeta };
+    }
+    const dragOrSlider = planDragOrSliderAction(
+      activeGoal,
+      indexedUiTree,
+      ocrBlocks,
+      displayBounds,
+      params.windowTitle
+    );
+    if (dragOrSlider) {
+      return { ...dragOrSlider, ...clauseMeta };
+    }
+    const hoverAct = planHoverAction(
+      activeGoal,
+      indexedUiTree,
+      ocrBlocks,
+      displayBounds,
+      params.windowTitle
+    );
+    if (hoverAct) {
+      return { ...hoverAct, ...clauseMeta };
+    }
+  }
 
   // Computer-Use 9.0 — Stage 0.85: Native Dropdown / ComboBox Selector ("Select 'High Performance' from Power Plan dropdown")
   if (indexedUiTree.length > 0 && !stuck.isStuck) {
@@ -2911,6 +3256,10 @@ export async function verifyComputerUseOutcome(
     afterWindowTitle?: string;
     beforeUiTree?: UiTreeElement[];
     afterUiTree?: UiTreeElement[];
+    afterOcrBlocks?: OcrTextBlock[];
+    expectedTextPresent?: string;
+    expectedTextAbsent?: string;
+    expectedWindowTitle?: string;
     screenDiffPct?: number;
     localDiffPct?: number;
     beforeScreenshotBase64?: string;
@@ -2919,6 +3268,7 @@ export async function verifyComputerUseOutcome(
 ): Promise<ComputerUseVerifyResult> {
   const beforeTree = Array.isArray(params.beforeUiTree) ? params.beforeUiTree : [];
   const afterTree = Array.isArray(params.afterUiTree) ? params.afterUiTree : [];
+  const afterOcr = Array.isArray(params.afterOcrBlocks) ? params.afterOcrBlocks : [];
   const beforeTitle = (params.beforeWindowTitle || '').trim();
   const afterTitle = (params.afterWindowTitle || '').trim();
   const windowChanged = Boolean(beforeTitle && afterTitle && beforeTitle !== afterTitle);
@@ -2967,6 +3317,66 @@ export async function verifyComputerUseOutcome(
       addedControls: addedControls.slice(0, 8),
       removedControls: removedControls.slice(0, 8),
       errorIndicators: newErrorIndicators.slice(0, 5),
+      verifiedBy: 'uia-diff',
+    };
+  }
+
+  // 1b. Computer-Use 11.0 Structured Post-Condition Assertions (expectedTextPresent / expectedTextAbsent / expectedWindowTitle)
+  const hasExplicitAssertions = Boolean(
+    params.expectedTextPresent || params.expectedTextAbsent || params.expectedWindowTitle
+  );
+  if (hasExplicitAssertions) {
+    const afterCorpus = [
+      afterTitle,
+      ...afterTree.map((e) => `${e.name || ''} ${e.value || ''} ${e.toggleState || ''}`),
+      ...afterOcr.map((b) => b.text || ''),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const failures: string[] = [];
+    const passedChecks: string[] = [];
+    if (params.expectedWindowTitle) {
+      if (afterTitle.toLowerCase().includes(params.expectedWindowTitle.toLowerCase())) {
+        passedChecks.push(`window="${params.expectedWindowTitle}"`);
+      } else {
+        failures.push(`window title "${afterTitle || 'unknown'}" does not match "${params.expectedWindowTitle}"`);
+      }
+    }
+    if (params.expectedTextPresent) {
+      if (afterCorpus.includes(params.expectedTextPresent.toLowerCase())) {
+        passedChecks.push(`present="${params.expectedTextPresent}"`);
+      } else {
+        failures.push(`expected text "${params.expectedTextPresent}" not found on screen`);
+      }
+    }
+    if (params.expectedTextAbsent) {
+      if (!afterCorpus.includes(params.expectedTextAbsent.toLowerCase())) {
+        passedChecks.push(`absent="${params.expectedTextAbsent}"`);
+      } else {
+        failures.push(`text "${params.expectedTextAbsent}" is still present on screen`);
+      }
+    }
+    if (failures.length === 0) {
+      return {
+        verified: true,
+        status: 'achieved',
+        confidence: 0.98,
+        summary: `All structured post-conditions satisfied (${passedChecks.join(', ')}).`,
+        windowChanged,
+        addedControls: addedControls.slice(0, 8),
+        removedControls: removedControls.slice(0, 8),
+        verifiedBy: 'uia-diff',
+      };
+    }
+    return {
+      verified: false,
+      status: addedControls.length > 0 || windowChanged ? 'progressed' : 'no_effect',
+      confidence: 0.91,
+      summary: `Post-condition not yet met: ${failures.join('; ')}.`,
+      nextHint: 'Continue workflow or wait_for_ui until expected state renders.',
+      windowChanged,
+      addedControls: addedControls.slice(0, 8),
+      removedControls: removedControls.slice(0, 8),
       verifiedBy: 'uia-diff',
     };
   }

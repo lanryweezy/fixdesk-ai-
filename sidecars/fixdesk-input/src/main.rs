@@ -274,6 +274,15 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 move_if_present(enigo, action.x, action.y, bounds)
             }
         }
+        "hover" => {
+            if action.x.is_none() || action.y.is_none() {
+                return Err("Missing normalized x or y coordinate for hover action".to_string());
+            }
+            move_if_present(enigo, action.x, action.y, bounds)?;
+            let dwell = action.duration_ms.unwrap_or(450).clamp(100, 3000);
+            thread::sleep(Duration::from_millis(dwell));
+            Ok(())
+        }
         "click" => {
             move_if_present(enigo, action.x, action.y, bounds)?;
             let btn = map_button(action.button.as_deref());
@@ -528,6 +537,17 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
             let _ = read_os_ui_value(name, action.control_type.as_deref())?;
             Ok(())
         }
+        "ui_expand_tree" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_expand_tree".to_string())?;
+            expand_os_ui_tree_item(name)
+        }
+        "read_clipboard" => {
+            let _ = read_os_clipboard()?;
+            Ok(())
+        }
         "window_action" => {
             let query = action
                 .window_title
@@ -580,9 +600,9 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
 
 fn validate_dry_run(action: &InputAction) -> Result<(), String> {
     match action.action_type.as_str() {
-        "move" => {
+        "move" | "hover" => {
             if action.x.is_none() || action.y.is_none() {
-                return Err("Missing normalized x or y coordinate for move action".to_string());
+                return Err(format!("Missing normalized x or y coordinate for {} action", action.action_type));
             }
         }
         "drag" => {
@@ -669,6 +689,12 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 return Err("ui_read_value requires targetName".to_string());
             }
         }
+        "ui_expand_tree" => {
+            if action.target_name.is_none() {
+                return Err("ui_expand_tree requires targetName".to_string());
+            }
+        }
+        "read_clipboard" => {}
         "window_action" => {
             if action.window_title.is_none() && action.target_name.is_none() {
                 return Err("window_action requires windowTitle or targetName".to_string());
@@ -739,6 +765,13 @@ fn execute_action(enigo: &mut Enigo, action: &InputAction, dry_run: bool) -> Act
             None => return err_response("Missing 'targetName' for ui_read_value"),
         };
         return match read_os_ui_value(name, action.control_type.as_deref()) {
+            Ok(val) => ok_value_response(val),
+            Err(msg) => err_response(msg),
+        };
+    }
+
+    if action.action_type == "read_clipboard" {
+        return match read_os_clipboard() {
             Ok(val) => ok_value_response(val),
             Err(msg) => err_response(msg),
         };
@@ -1484,6 +1517,93 @@ fn wait_for_os_ui(query: &str, timeout_ms: u64) -> Result<(), String> {
     }
 }
 
+fn expand_os_ui_tree_item(target_name: &str) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct UIA tree expansion is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Tree {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$hwnd = [Win32Tree]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Error 'No active foreground window'; exit 1 }}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wantName = '{safe_name}'.ToLower()
+for ($i = 0; $i -lt $all.Count; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) {{ continue }}
+    $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+    if (-not $n.Contains($wantName)) {{ continue }}
+    $ec = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) {{
+      $ec.Expand()
+      Write-Output 'OK'; exit 0
+    }}
+  }} catch {{}}
+}}
+Write-Error "Expandable tree node not found: {safe_name}"; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute ui_expand_tree helper: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+fn sanitize_clipboard_output(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let truncated: String = trimmed.chars().take(4000).collect();
+    let lower = truncated.to_lowercase();
+    if lower.contains("-----begin") && lower.contains("private key") {
+        return "[REDACTED_PRIVATE_KEY]".to_string();
+    }
+    if lower.starts_with("eyj") && truncated.matches('.').count() == 2 && truncated.len() > 60 {
+        return "[REDACTED_JWT_TOKEN]".to_string();
+    }
+    if lower.starts_with("sk-") || lower.starts_with("ghp_") || lower.starts_with("xoxb-") {
+        return "[REDACTED_API_SECRET]".to_string();
+    }
+    truncated
+}
+
+fn read_os_clipboard() -> Result<String, String> {
+    if cfg!(target_os = "windows") {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+            .output()
+            .map_err(|e| format!("Failed to invoke Get-Clipboard: {e}"))?;
+        if output.status.success() {
+            return Ok(sanitize_clipboard_output(&String::from_utf8_lossy(&output.stdout)));
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    } else if cfg!(target_os = "macos") {
+        let output = std::process::Command::new("pbpaste")
+            .output()
+            .map_err(|e| format!("Failed to invoke pbpaste: {e}"))?;
+        if output.status.success() {
+            return Ok(sanitize_clipboard_output(&String::from_utf8_lossy(&output.stdout)));
+        }
+        return Err("pbpaste exited with error".to_string());
+    } else {
+        let output = std::process::Command::new("xclip")
+            .args(["-o", "-selection", "clipboard"])
+            .output()
+            .map_err(|e| format!("Failed to invoke xclip: {e}"))?;
+        if output.status.success() {
+            return Ok(sanitize_clipboard_output(&String::from_utf8_lossy(&output.stdout)));
+        }
+        return Err("xclip exited with error".to_string());
+    }
+}
+
 fn set_os_clipboard(text: &str) -> Result<(), String> {
     if cfg!(target_os = "windows") {
         let safe = escape_ps_single_quoted(text);
@@ -1906,6 +2026,26 @@ mod tests {
         )
         .expect("valid wait_for_screen_stable");
         assert!(validate_dry_run(&stable_ok).is_ok());
+
+        let hover_ok: InputAction = serde_json::from_str(
+            r#"{"type":"hover","x":0.4,"y":0.5,"durationMs":400}"#,
+        )
+        .expect("valid hover");
+        assert!(validate_dry_run(&hover_ok).is_ok());
+
+        let tree_ok: InputAction = serde_json::from_str(
+            r#"{"type":"ui_expand_tree","targetName":"Network adapters"}"#,
+        )
+        .expect("valid ui_expand_tree");
+        assert!(validate_dry_run(&tree_ok).is_ok());
+
+        let clip_ok: InputAction = serde_json::from_str(r#"{"type":"read_clipboard"}"#)
+            .expect("valid read_clipboard");
+        assert!(validate_dry_run(&clip_ok).is_ok());
+
+        assert_eq!(sanitize_clipboard_output("-----BEGIN RSA PRIVATE KEY-----\nabc"), "[REDACTED_PRIVATE_KEY]");
+        assert_eq!(sanitize_clipboard_output("sk-live-secret-123456"), "[REDACTED_API_SECRET]");
+        assert_eq!(sanitize_clipboard_output("ERR_CONNECTION_TIMED_OUT"), "ERR_CONNECTION_TIMED_OUT");
 
         assert_eq!(escape_ps_single_quoted("O'Connor\nTest"), "O''ConnorTest");
     }

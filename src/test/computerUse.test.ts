@@ -395,12 +395,12 @@ describe('Computer-Use 2.0: Safety Policy, Loop Guard, Zoom Math & Audit APIs', 
     expect(verifiedNoEffect.status).toBe('no_effect');
   });
 
-  it('Computer-Use 10.0: achieves 100% (36/36) across the full Computer-Use 10.0 capability benchmark (file dialog auto-nav, right-click context menus, safe launch_url/launch_app, wait_for_screen_stable, idempotent checks, atomic form batcher & autonomous recovery)', async () => {
+  it('Computer-Use 11.0: achieves 100% (40/40) across the full Computer-Use 11.0 capability benchmark (tree/tab nav, semantic drag & slider, hover-to-reveal, redacted clipboard read, post-condition assertions, file dialogs, context menus & autonomous recovery)', async () => {
     const report = await runComputerUseBenchmark();
     const failed = report.results.filter((r) => !r.passed);
     expect(failed).toEqual([]);
-    expect(report.totalScenarios).toBe(36);
-    expect(report.passedScenarios).toBe(36);
+    expect(report.totalScenarios).toBe(40);
+    expect(report.passedScenarios).toBe(40);
     expect(report.scorePercent).toBe(100);
   });
 });

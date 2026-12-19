@@ -163,14 +163,16 @@ async function main() {
       `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
     );
 
-    const all23Actions = [
+    const all26Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
+      { type: 'hover', x: 0.45, y: 0.45, durationMs: 400 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
       { type: 'double_click', x: 0.4, y: 0.4 },
       { type: 'right_click', x: 0.6, y: 0.6 },
       { type: 'drag', fromX: 0.2, fromY: 0.2, x: 0.7, y: 0.7, steps: 10 },
       { type: 'type', text: 'hello world', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
       { type: 'paste_text', text: 'https://sso.acme.com/auth', x: 0.5, y: 0.5, replaceExisting: true, pressEnter: true },
+      { type: 'read_clipboard' },
       { type: 'hotkey', keys: ['ctrl', 'shift', 'Escape'] },
       { type: 'key', key: 'Enter' },
       { type: 'scroll', x: 0.5, y: 0.5, deltaY: -3 },
@@ -187,13 +189,14 @@ async function main() {
       { type: 'ui_set_value', targetName: 'Server Name', text: 'vpn.acme.com' },
       { type: 'ui_select', targetName: 'Power Plan', optionValue: 'High Performance' },
       { type: 'ui_read_value', targetName: 'IPv4 Address' },
+      { type: 'ui_expand_tree', targetName: 'Network adapters' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all23Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all26Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 23 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 23 input primitives (incl. launch_url, launch_app, wait_for_screen_stable, ui_select, ui_read_value, window_action, wait_for_ui, paste_text, focus_window, batch)');
+    check(daemonLines.length === 26 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 26 input primitives (incl. hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable, ui_select, ui_read_value, window_action, wait_for_ui)');
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -261,8 +264,8 @@ async function main() {
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 36 && cuBench.passedScenarios === 36 && cuBench.scorePercent === 100,
-      `Computer-Use 10.0 36-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 40 && cuBench.passedScenarios === 40 && cuBench.scorePercent === 100,
+      `Computer-Use 11.0 40-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuEpisode = await fetch(`${base}/api/ai/computer-use-episode`, {

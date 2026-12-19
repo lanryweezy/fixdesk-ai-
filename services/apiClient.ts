@@ -698,9 +698,12 @@ export class FixDeskApiClient {
         | 'ui_set_value'
         | 'ui_select'
         | 'ui_read_value'
+        | 'ui_expand_tree'
+        | 'read_clipboard'
         | 'paste_text'
         | 'wait_for_ui'
         | 'wait_for_screen_stable'
+        | 'hover'
         | 'click'
         | 'double_click'
         | 'right_click'
@@ -777,7 +780,7 @@ export class FixDeskApiClient {
   }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '10.0';
+      version: '11.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;
@@ -897,6 +900,10 @@ export class FixDeskApiClient {
     afterWindowTitle?: string;
     beforeUiTree?: Array<any>;
     afterUiTree?: Array<any>;
+    afterOcrBlocks?: Array<any>;
+    expectedTextPresent?: string;
+    expectedTextAbsent?: string;
+    expectedWindowTitle?: string;
     screenDiffPct?: number;
     localDiffPct?: number;
     beforeScreenshotBase64?: string;

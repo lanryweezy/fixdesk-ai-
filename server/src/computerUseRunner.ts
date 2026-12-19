@@ -340,7 +340,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '10.0';
+  version: '11.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -349,7 +349,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 36-Scenario Computer-Use 10.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 40-Scenario Computer-Use 11.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -969,11 +969,115 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Verified wait_for_screen_stable and live click -> double_click autonomous recovery';
   });
 
+  await runCase('CU-37', 'Hierarchical Tree-View Expansion (ui_expand_tree) & Tab-Strip Navigation', async () => {
+    const expandParent = await proposeComputerUseStep(null, {
+      goal: 'Expand Network adapters > Intel Wi-Fi 6',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Network adapters', controlType: 'TreeItem', x: 0.1, y: 0.25, width: 0.25, height: 0.04, isEnabled: true },
+        { name: 'Display adapters', controlType: 'TreeItem', x: 0.1, y: 0.31, width: 0.25, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(expandParent.action === 'ui_expand_tree' && expandParent.targetName === 'Network adapters', `Tree expand failed: ${expandParent.action}`);
+    const selectLeaf = await proposeComputerUseStep(null, {
+      goal: 'Expand Network adapters > Intel Wi-Fi 6',
+      platform: 'win32',
+      uiTree: [
+        { name: 'Network adapters', controlType: 'TreeItem', x: 0.1, y: 0.25, width: 0.25, height: 0.04, isEnabled: true },
+        { name: 'Intel Wi-Fi 6 AX201', controlType: 'TreeItem', x: 0.14, y: 0.29, width: 0.28, height: 0.04, isEnabled: true },
+      ],
+    });
+    assert(selectLeaf.action === 'click' && selectLeaf.snappedElement === 'Intel Wi-Fi 6 AX201', `Tree leaf select failed: ${selectLeaf.action}`);
+    const switchTab = await proposeComputerUseStep(null, {
+      goal: 'Switch to Security tab',
+      platform: 'win32',
+      uiTree: [
+        { name: 'General', controlType: 'TabItem', x: 0.1, y: 0.1, width: 0.08, height: 0.03, isEnabled: true },
+        { name: 'Security', controlType: 'TabItem', x: 0.19, y: 0.1, width: 0.08, height: 0.03, isEnabled: true },
+      ],
+    });
+    assert(switchTab.providerUsed === 'cu11-tab-navigator' && switchTab.snappedElement === 'Security', `Tab switch failed: ${JSON.stringify(switchTab)}`);
+    return 'Verified ui_expand_tree parent -> leaf selection and TabItem navigation';
+  });
+
+  await runCase('CU-38', 'Semantic Drag-and-Drop & Precision Slider Percentage Control', async () => {
+    const dragAct = await proposeComputerUseStep(null, {
+      goal: 'Drag vpn.log onto Support Folder',
+      platform: 'win32',
+      uiTree: [
+        { name: 'vpn.log', controlType: 'ListItem', x: 0.15, y: 0.3, width: 0.12, height: 0.04, isEnabled: true },
+        { name: 'Support Folder', controlType: 'ListItem', x: 0.65, y: 0.5, width: 0.14, height: 0.05, isEnabled: true },
+      ],
+    });
+    assert(
+      dragAct.action === 'drag' &&
+        dragAct.providerUsed === 'cu11-semantic-drag' &&
+        Math.abs((dragAct.fromX || 0) - 0.21) < 0.01 &&
+        Math.abs((dragAct.x || 0) - 0.72) < 0.01,
+      `Semantic drag failed: ${JSON.stringify(dragAct)}`
+    );
+    const sliderAct = await proposeComputerUseStep(null, {
+      goal: 'Set Speaker Volume slider to 75%',
+      platform: 'win32',
+      uiTree: [{ name: 'Speaker Volume', controlType: 'Slider', x: 0.2, y: 0.4, width: 0.4, height: 0.04, isEnabled: true }],
+    });
+    assert(
+      sliderAct.action === 'click' &&
+        sliderAct.providerUsed === 'cu11-slider-control' &&
+        Math.abs((sliderAct.x || 0) - 0.5) < 0.01,
+      `Slider 75% math failed: x=${sliderAct.x}`
+    );
+    return `Grounded drag (${dragAct.fromX},${dragAct.fromY})->(${dragAct.x},${dragAct.y}) & slider 75% -> x=${sliderAct.x}`;
+  });
+
+  await runCase('CU-39', 'Native Clipboard Extraction (read_clipboard) & Hover-to-Reveal', async () => {
+    const clip = await proposeComputerUseStep(null, {
+      goal: 'Read clipboard contents',
+      platform: 'win32',
+    });
+    const copyRead = await proposeComputerUseStep(null, {
+      goal: 'Copy and read error message',
+      platform: 'win32',
+    });
+    const hov = await proposeComputerUseStep(null, {
+      goal: 'Hover over Network Settings',
+      platform: 'win32',
+      uiTree: [{ name: 'Network Settings', controlType: 'MenuItem', x: 0.1, y: 0.2, width: 0.2, height: 0.04, isEnabled: true }],
+    });
+    assert(clip.action === 'read_clipboard' && clip.riskLevel === 'low', `read_clipboard failed: ${clip.action}`);
+    assert(copyRead.action === 'batch' && copyRead.chainedActions?.[2]?.type === 'read_clipboard', 'copy+read batch failed');
+    assert(hov.action === 'hover' && hov.riskLevel === 'low' && Math.abs((hov.x || 0) - 0.2) < 0.01, `hover failed: ${JSON.stringify(hov)}`);
+    return 'Verified read_clipboard, Ctrl+C copy-read batch, and hover-to-reveal primitive';
+  });
+
+  await runCase('CU-40', 'Structured Post-Condition Assertions (Present, Absent & Window Title)', async () => {
+    const met = await verifyComputerUseOutcome(null, {
+      goal: 'Reconnect Corporate VPN',
+      executedAction: 'click',
+      afterWindowTitle: 'WireGuard - Connected',
+      afterUiTree: [{ name: 'Status: Connected', controlType: 'Text', x: 0.2, y: 0.2, width: 0.2, height: 0.04 }],
+      expectedWindowTitle: 'Connected',
+      expectedTextPresent: 'Status: Connected',
+      expectedTextAbsent: 'Disconnected',
+    });
+    const unmet = await verifyComputerUseOutcome(null, {
+      goal: 'Reconnect Corporate VPN',
+      executedAction: 'click',
+      afterWindowTitle: 'WireGuard - Connecting',
+      afterUiTree: [{ name: 'Status: Disconnected', controlType: 'Text', x: 0.2, y: 0.2, width: 0.2, height: 0.04 }],
+      expectedTextPresent: 'Status: Connected',
+      expectedTextAbsent: 'Disconnected',
+    });
+    assert(met.verified === true && met.status === 'achieved', `Expected assertion pass, got ${JSON.stringify(met)}`);
+    assert(unmet.verified === false && unmet.summary.includes('Post-condition not yet met'), `Expected assertion fail, got ${JSON.stringify(unmet)}`);
+    return 'Verified deterministic post-condition pass & unmet-state reporting';
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '10.0',
+    version: '11.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),
