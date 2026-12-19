@@ -20,6 +20,8 @@ export type ComputerUseActionType =
   | 'ui_select'
   | 'ui_read_value'
   | 'ui_expand_tree'
+  | 'ui_scroll_into_view'
+  | 'ui_click_tray'
   | 'read_clipboard'
   | 'paste_text'
   | 'wait_for_ui'
@@ -77,6 +79,8 @@ export interface ComputerUseMicroAction {
     | 'ui_select'
     | 'ui_read_value'
     | 'ui_expand_tree'
+    | 'ui_scroll_into_view'
+    | 'ui_click_tray'
     | 'read_clipboard'
     | 'hover'
     | 'window_action';
@@ -559,6 +563,8 @@ export function assessComputerUseRisk(
       'window_action',
       'ui_read_value',
       'ui_expand_tree',
+      'ui_scroll_into_view',
+      'ui_click_tray',
       'read_clipboard',
       'hover',
       'ui_invoke',
@@ -2176,6 +2182,230 @@ export function planClipboardExtractAction(
   return null;
 }
 
+export function planKeyboardShortcutOrTrayAction(
+  goal: string,
+  platform: string,
+  stepHistory: ComputerUseStepHistoryEntry[]
+): ComputerUseProposal | null {
+  const g = goal.trim();
+  const isMac = platform === 'darwin';
+  const primaryMod: 'meta' | 'ctrl' = isMac ? 'meta' : 'ctrl';
+
+  // 1. System Tray Icon Invocation ("Open OneDrive in system tray", "Click WireGuard tray icon")
+  const trayMatch = g.match(
+    /^(?:click|open|select|activate)\s+(?:the\s+)?["']?(.+?)["']?\s+(?:in\s+(?:the\s+)?system\s*tray|tray\s+icon|notification\s+icon)[.?!]*$/i
+  );
+  if (trayMatch?.[1] && !stepHistory.some((s) => s.action === 'ui_click_tray')) {
+    const iconName = trayMatch[1].trim();
+    return assessComputerUseRisk({
+      action: 'ui_click_tray',
+      targetName: iconName,
+      targetLabel: `System Tray -> "${iconName}"`,
+      expectedOutcome: `Invokes "${iconName}" directly from Shell_TrayWnd / NotifyIconOverflowWindow via UIA.`,
+      confidence: 0.96,
+      reasoning: `Uses native Rust ui_click_tray primitive to activate "${iconName}" without guessing tray pixel coordinates.`,
+      providerUsed: 'cu12-system-tray',
+    });
+  }
+
+  // 2. Direct UIA Scroll-Into-View ("Scroll to Print Spooler", "Scroll into view Proxy Settings")
+  const scrollToMatch = g.match(/^scroll\s+(?:into\s+view\s+|to\s+)(?:the\s+)?["']?(.+?)["']?[.?!]*$/i);
+  if (scrollToMatch?.[1] && !stepHistory.some((s) => s.action === 'ui_scroll_into_view')) {
+    const itemName = scrollToMatch[1].trim();
+    return assessComputerUseRisk({
+      action: 'ui_scroll_into_view',
+      targetName: itemName,
+      targetLabel: `Scroll Into View: "${itemName}"`,
+      expectedOutcome: `Scrolls "${itemName}" cleanly into the visible viewport via UIA ScrollItemPattern.`,
+      confidence: 0.96,
+      reasoning: `Uses deterministic UIA ScrollItemPattern (ui_scroll_into_view) for "${itemName}" instead of blind wheel ticks.`,
+      providerUsed: 'cu12-scroll-into-view',
+    });
+  }
+
+  // 3. Atomic In-Page Find ("Find on page 'ERR_CERT'" / "Search page for 'timeout'")
+  const findMatch = g.match(/^(?:find|search)\s+(?:on\s+)?(?:the\s+)?page\s+(?:for\s+)?["']([^"']+)["'][.?!]*$/i);
+  if (findMatch?.[1] && stepHistory.length === 0) {
+    const query = findMatch[1].trim();
+    return assessComputerUseRisk({
+      action: 'batch',
+      chainedActions: [
+        { type: 'hotkey', keys: [primaryMod, 'f'] },
+        { type: 'wait', durationMs: 150 },
+        { type: 'type', text: query, replaceExisting: true, pressEnter: true },
+      ],
+      text: query,
+      targetLabel: `Find on Page (${isMac ? 'Cmd+F' : 'Ctrl+F'} -> "${query}")`,
+      expectedOutcome: `Opens browser/app find bar and highlights "${query}".`,
+      confidence: 0.97,
+      reasoning: `Cross-platform in-page search batch (${isMac ? 'Cmd+F' : 'Ctrl+F'} -> type "${query}" + Enter).`,
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+
+  // 4. Atomic Select All + Copy + Read Clipboard ("Select all and copy")
+  if (/^select\s+all\s+and\s+copy(?:\s+text)?[.?!]*$/i.test(g) && stepHistory.length === 0) {
+    return assessComputerUseRisk({
+      action: 'batch',
+      chainedActions: [
+        { type: 'hotkey', keys: [primaryMod, 'a'] },
+        { type: 'wait', durationMs: 80 },
+        { type: 'hotkey', keys: [primaryMod, 'c'] },
+        { type: 'wait', durationMs: 120 },
+        { type: 'read_clipboard' },
+      ],
+      targetLabel: `Select All & Copy (${isMac ? 'Cmd+A -> Cmd+C' : 'Ctrl+A -> Ctrl+C'} -> Read)`,
+      expectedOutcome: 'Selects all visible document/dialog text, copies to clipboard, and reads it back safely.',
+      confidence: 0.96,
+      reasoning: 'Atomic cross-platform Select-All + Copy + Read-Clipboard extraction batch.',
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+
+  // 5. Common Browser/App Navigation Shortcuts (Refresh, New Tab, Next Tab)
+  if (/^(?:refresh|reload)\s+(?:the\s+)?(?:page|window|tab|view)[.?!]*$/i.test(g) && stepHistory.length === 0) {
+    return assessComputerUseRisk({
+      action: isMac ? 'hotkey' : 'key',
+      modifiers: isMac ? ['meta'] : undefined,
+      key: isMac ? 'r' : 'F5',
+      targetLabel: isMac ? 'Reload Page (Cmd+R)' : 'Reload Page (F5)',
+      expectedOutcome: 'Refreshes the active page or view immediately.',
+      confidence: 0.96,
+      reasoning: `Native OS reload shortcut (${isMac ? 'Cmd+R' : 'F5'}).`,
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+  if (/^open\s+(?:a\s+)?new\s+(?:browser\s+)?tab[.?!]*$/i.test(g) && stepHistory.length === 0) {
+    return assessComputerUseRisk({
+      action: 'hotkey',
+      modifiers: [primaryMod],
+      key: 't',
+      targetLabel: `New Tab (${isMac ? 'Cmd+T' : 'Ctrl+T'})`,
+      expectedOutcome: 'Opens a new browser tab.',
+      confidence: 0.96,
+      reasoning: `Cross-platform new tab shortcut (${isMac ? 'Cmd+T' : 'Ctrl+T'}).`,
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+  if (/^(?:switch\s+to\s+)?next\s+tab[.?!]*$/i.test(g) && stepHistory.length === 0) {
+    return assessComputerUseRisk({
+      action: 'hotkey',
+      modifiers: ['ctrl'],
+      key: 'Tab',
+      targetLabel: 'Next Tab (Ctrl+Tab)',
+      expectedOutcome: 'Cycles focus to the next tab.',
+      confidence: 0.96,
+      reasoning: 'Standard Ctrl+Tab tab switcher.',
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+
+  // 6. Explicit Chord Parsing ("Press Ctrl+Shift+T", "Press Alt+F4")
+  const chordMatch = g.match(/^press\s+((?:(?:ctrl|control|shift|alt|cmd|meta|win)\s*\+\s*)+[a-z0-9]+|f(?:1[0-2]|[1-9])|escape|enter|tab)[.?!]*$/i);
+  if (chordMatch?.[1] && stepHistory.length === 0) {
+    const parts = chordMatch[1]
+      .split('+')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length === 1) {
+      return assessComputerUseRisk({
+        action: 'key',
+        key: parts[0],
+        targetLabel: `Press Key: ${parts[0]}`,
+        expectedOutcome: `Presses keyboard key ${parts[0]}.`,
+        confidence: 0.96,
+        reasoning: `Direct keyboard key press "${parts[0]}".`,
+        providerUsed: 'cu12-shortcut-engine',
+      });
+    }
+    const rawMods = parts.slice(0, -1).map((m) => {
+      const l = m.toLowerCase();
+      if (l === 'control') return 'ctrl';
+      if (l === 'cmd' || l === 'win') return 'meta';
+      return l;
+    }) as Array<'ctrl' | 'shift' | 'alt' | 'meta'>;
+    const finalKey = parts[parts.length - 1];
+    return assessComputerUseRisk({
+      action: 'hotkey',
+      modifiers: rawMods,
+      key: finalKey,
+      targetLabel: `Press Shortcut: ${parts.join('+')}`,
+      expectedOutcome: `Sends keyboard chord ${parts.join('+')}.`,
+      confidence: 0.96,
+      reasoning: `Direct parsed keyboard shortcut ${parts.join('+')} (evaluated by safety policy).`,
+      providerUsed: 'cu12-shortcut-engine',
+    });
+  }
+
+  return null;
+}
+
+export function getComputerUseCapabilitiesManifest() {
+  const rustPrimitives = [
+    'move',
+    'hover',
+    'click',
+    'double_click',
+    'right_click',
+    'drag',
+    'mouse_down',
+    'mouse_up',
+    'scroll',
+    'hotkey',
+    'key',
+    'type',
+    'paste_text',
+    'read_clipboard',
+    'batch',
+    'focus_window',
+    'window_action',
+    'launch_url',
+    'launch_app',
+    'ui_invoke',
+    'ui_toggle',
+    'ui_set_value',
+    'ui_select',
+    'ui_read_value',
+    'ui_expand_tree',
+    'ui_scroll_into_view',
+    'ui_click_tray',
+    'wait_for_ui',
+    'wait_for_screen_stable',
+    'wait',
+  ];
+  return {
+    version: '12.0',
+    benchmarkScenarios: 44,
+    rustPrimitivesCount: rustPrimitives.length,
+    rustPrimitives,
+    planningStages: [
+      'Stage 0: Parameterized Organization Recipe Auto-Replay ({{host}}, {{email}}, {{value}})',
+      'Stage 0.1: Blocking Popup & UAC Escalation Guard + 2-Stage Context Menu + Native File Dialog Auto-Nav + Atomic Multi-Field Form Auto-Batcher',
+      'Stage 0.2: Compound Multi-Clause Goal Sequencer',
+      'Stage 0.29: Direct Safe URL/App Launcher & Anti-Animation wait_for_screen_stable',
+      'Stage 0.3: Conditional wait_for_ui Synchronization',
+      'Stage 0.35: Idempotent Toggle & Edit Value State Check',
+      'Stage 0.4: Native Window Lifecycle (maximize/minimize/restore/close)',
+      'Stage 0.42: Native Redacted Clipboard Read & Copy-Extract',
+      'Stage 0.43: System Tray Invocation, UIA Scroll-Into-View & Cross-Platform Keyboard Shortcuts',
+      'Stage 0.45: Structured UIA Value Read-Back',
+      'Stage 0.5: Multi-Window Awareness & Background Window Auto-Focus',
+      'Stage 0.75: Keyboard-First Dialog Dismissal (Escape) & Focused Toggle (Space)',
+      'Stage 0.83: Hierarchical Tree-View Expansion, Tab-Strip Nav, Semantic Drag/Slider & Hover-to-Reveal',
+      'Stage 0.85: Native Dropdown / ComboBox Selection (ui_select)',
+      'Stage 0.9: Spatial Relative-Anchor Disambiguation (next to / below / right of)',
+      'Stage 1-3: Fuzzy UIA Grounding + Native WinRT OCR + SoM/Magnetic-Snap Vision LLM + 2.5x Zoom Refine',
+    ],
+    safetyGuarantees: [
+      'Hard-blocks destructive shell commands (single and inside batches)',
+      'Hard-blocks unsafe URL schemes (javascript:, file://) and unallowlisted launch_app shells',
+      'Mandatory high-risk human confirmation for passwords, credentials, UAC prompts, and Alt+F4 / Shift+Del',
+      'Automatic PII scrubbing before external Vision LLM prompts and secret redaction on clipboard reads',
+      'Deterministic post-condition verification (UIA diff, localized ROI diff, structured text/window assertions)',
+    ],
+  };
+}
+
 export function splitCompoundGoal(goal: string): string[] {
   const trimmed = goal.trim();
   if (!trimmed) return [];
@@ -2458,6 +2688,11 @@ export async function proposeComputerUseStep(
     const clipAct = planClipboardExtractAction(activeGoal, params.platform, stepHistory);
     if (clipAct) {
       return { ...clipAct, ...clauseMeta };
+    }
+    // Computer-Use 12.0 — Stage 0.43: System Tray Invocation, UIA Scroll-Into-View & Cross-Platform Shortcuts
+    const shortcutOrTray = planKeyboardShortcutOrTrayAction(activeGoal, params.platform, stepHistory);
+    if (shortcutOrTray) {
+      return { ...shortcutOrTray, ...clauseMeta };
     }
   }
 

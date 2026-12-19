@@ -699,6 +699,8 @@ export class FixDeskApiClient {
         | 'ui_select'
         | 'ui_read_value'
         | 'ui_expand_tree'
+        | 'ui_scroll_into_view'
+        | 'ui_click_tray'
         | 'read_clipboard'
         | 'paste_text'
         | 'wait_for_ui'
@@ -778,9 +780,22 @@ export class FixDeskApiClient {
       body: JSON.stringify(payload),
     });
   }
+  getComputerUseCapabilities() {
+    return this.request<{
+      version: string;
+      benchmarkScenarios: number;
+      rustPrimitivesCount: number;
+      rustPrimitives: string[];
+      planningStages: string[];
+      safetyGuarantees: string[];
+      activeProvider: string;
+      activeModel: string;
+      rustInputBinaryReady: boolean;
+    }>('/api/ai/computer-use-capabilities');
+  }
   runComputerUseBenchmark() {
     return this.request<{
-      version: '11.0';
+      version: '12.0';
       totalScenarios: number;
       passedScenarios: number;
       scorePercent: number;

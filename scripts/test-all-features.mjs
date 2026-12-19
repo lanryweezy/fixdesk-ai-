@@ -163,7 +163,7 @@ async function main() {
       `Rust fixdesk-input --ui-tree live multi-monitor OS probe (${uiaJson.elements.length} elements, bounds=${JSON.stringify(uiaJson.displayBounds)})`
     );
 
-    const all26Actions = [
+    const all28Actions = [
       { type: 'move', x: 0.5, y: 0.5 },
       { type: 'hover', x: 0.45, y: 0.45, durationMs: 400 },
       { type: 'click', x: 0.5, y: 0.5, button: 'left', displayBounds: { x: 0, y: 0, width: 1920, height: 1080 } },
@@ -190,13 +190,15 @@ async function main() {
       { type: 'ui_select', targetName: 'Power Plan', optionValue: 'High Performance' },
       { type: 'ui_read_value', targetName: 'IPv4 Address' },
       { type: 'ui_expand_tree', targetName: 'Network adapters' },
+      { type: 'ui_scroll_into_view', targetName: 'Print Spooler' },
+      { type: 'ui_click_tray', targetName: 'OneDrive' },
     ];
     const daemonRes = spawnSync(inputExe, ['--daemon', '--dry-run'], {
-      input: all26Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
+      input: all28Actions.map((a) => JSON.stringify(a)).join('\n') + '\n',
       encoding: 'utf8',
     });
     const daemonLines = daemonRes.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    check(daemonLines.length === 26 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 26 input primitives (incl. hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable, ui_select, ui_read_value, window_action, wait_for_ui)');
+    check(daemonLines.length === 28 && daemonLines.every((r) => r.ok === true), 'Rust fixdesk-input daemon verified ALL 28 input primitives (incl. ui_click_tray, ui_scroll_into_view, hover, ui_expand_tree, read_clipboard, launch_url, launch_app, wait_for_screen_stable, ui_select, window_action)');
 
     const winRaw = spawnSync(inputExe, ['--windows'], { encoding: 'utf8', timeout: 8000 }).stdout.trim();
     const winJson = JSON.parse(winRaw || '{"ok":false,"windows":[]}');
@@ -259,13 +261,19 @@ async function main() {
     }).then((r) => r.json());
     check(cuVerify.verified === true && cuVerify.status === 'achieved' && cuVerify.verifiedBy === 'uia-diff', `Computer-Use 4.0 Post-Action UIA Verifier (${cuVerify.status} via ${cuVerify.verifiedBy})`);
 
+    const cuCaps = await fetch(`${base}/api/ai/computer-use-capabilities`, { headers: adminH }).then((r) => r.json());
+    check(
+      cuCaps.version === '12.0' && cuCaps.benchmarkScenarios === 44 && cuCaps.rustPrimitivesCount === 30 && cuCaps.rustInputBinaryReady === true,
+      `Computer-Use 12.0 Capabilities Manifest (v${cuCaps.version}, ${cuCaps.rustPrimitivesCount} Rust primitives, ${cuCaps.planningStages?.length} planning stages, binaryReady=${cuCaps.rustInputBinaryReady})`
+    );
+
     const cuBench = await fetch(`${base}/api/ai/computer-use-benchmark`, {
       method: 'POST',
       headers: adminH,
     }).then((r) => r.json());
     check(
-      cuBench.totalScenarios === 40 && cuBench.passedScenarios === 40 && cuBench.scorePercent === 100,
-      `Computer-Use 11.0 40-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
+      cuBench.totalScenarios === 44 && cuBench.passedScenarios === 44 && cuBench.scorePercent === 100,
+      `Computer-Use 12.0 44-Scenario Live Benchmark: ${cuBench.passedScenarios}/${cuBench.totalScenarios} (${cuBench.scorePercent}%, avg ${cuBench.averageLatencyMs}ms)`
     );
 
     const cuEpisode = await fetch(`${base}/api/ai/computer-use-episode`, {

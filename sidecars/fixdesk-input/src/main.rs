@@ -544,6 +544,20 @@ fn execute_action_inner(enigo: &mut Enigo, action: &InputAction) -> Result<(), S
                 .ok_or_else(|| "Missing 'targetName' for ui_expand_tree".to_string())?;
             expand_os_ui_tree_item(name)
         }
+        "ui_scroll_into_view" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_scroll_into_view".to_string())?;
+            scroll_os_ui_into_view(name)
+        }
+        "ui_click_tray" => {
+            let name = action
+                .target_name
+                .as_deref()
+                .ok_or_else(|| "Missing 'targetName' for ui_click_tray".to_string())?;
+            click_os_tray_icon(name)
+        }
         "read_clipboard" => {
             let _ = read_os_clipboard()?;
             Ok(())
@@ -689,9 +703,9 @@ fn validate_dry_run(action: &InputAction) -> Result<(), String> {
                 return Err("ui_read_value requires targetName".to_string());
             }
         }
-        "ui_expand_tree" => {
+        "ui_expand_tree" | "ui_scroll_into_view" | "ui_click_tray" => {
             if action.target_name.is_none() {
-                return Err("ui_expand_tree requires targetName".to_string());
+                return Err(format!("{} requires targetName", action.action_type));
             }
         }
         "read_clipboard" => {}
@@ -1517,6 +1531,92 @@ fn wait_for_os_ui(query: &str, timeout_ms: u64) -> Result<(), String> {
     }
 }
 
+fn scroll_os_ui_into_view(target_name: &str) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct UIA scroll_into_view is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32Scrl {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}' -ErrorAction SilentlyContinue
+$hwnd = [Win32Scrl]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Error 'No active foreground window'; exit 1 }}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wantName = '{safe_name}'.ToLower()
+for ($i = 0; $i -lt $all.Count; $i++) {{
+  try {{
+    $el = $all.Item($i)
+    $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+    if (-not $n.Contains($wantName)) {{ continue }}
+    $sip = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$sip)) {{
+      $sip.ScrollIntoView()
+      Write-Output 'OK'; exit 0
+    }}
+  }} catch {{}}
+}}
+Write-Error "Scrollable UIA item not found: {safe_name}"; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute ui_scroll_into_view helper: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
+fn click_os_tray_icon(target_name: &str) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Direct system tray icon invocation is currently Windows-only".to_string());
+    }
+    let safe_name = escape_ps_single_quoted(target_name);
+    let ps = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$want = '{safe_name}'.ToLower()
+$classes = @('Shell_TrayWnd', 'NotifyIconOverflowWindow')
+foreach ($cls in $classes) {{
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, $cls)
+  $tray = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+  if ($null -eq $tray) {{ continue }}
+  $all = $tray.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  for ($i = 0; $i -lt $all.Count; $i++) {{
+    try {{
+      $el = $all.Item($i)
+      $n = ($el.Current.Name + ' ' + $el.Current.AutomationId).ToLower()
+      if (-not $n.Contains($want)) {{ continue }}
+      $ip = $null
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) {{
+        $ip.Invoke(); Write-Output 'OK'; exit 0
+      }}
+      $tp = $null
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {{
+        $tp.Toggle(); Write-Output 'OK'; exit 0
+      }}
+    }} catch {{}}
+  }}
+}}
+Write-Error "System tray icon not found: {safe_name}"; exit 1
+"#
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("Failed to execute ui_click_tray helper: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+}
+
 fn expand_os_ui_tree_item(target_name: &str) -> Result<(), String> {
     if !cfg!(target_os = "windows") {
         return Err("Direct UIA tree expansion is currently Windows-only".to_string());
@@ -2042,6 +2142,18 @@ mod tests {
         let clip_ok: InputAction = serde_json::from_str(r#"{"type":"read_clipboard"}"#)
             .expect("valid read_clipboard");
         assert!(validate_dry_run(&clip_ok).is_ok());
+
+        let scroll_view_ok: InputAction = serde_json::from_str(
+            r#"{"type":"ui_scroll_into_view","targetName":"Print Spooler"}"#,
+        )
+        .expect("valid ui_scroll_into_view");
+        assert!(validate_dry_run(&scroll_view_ok).is_ok());
+
+        let tray_ok: InputAction = serde_json::from_str(
+            r#"{"type":"ui_click_tray","targetName":"OneDrive"}"#,
+        )
+        .expect("valid ui_click_tray");
+        assert!(validate_dry_run(&tray_ok).is_ok());
 
         assert_eq!(sanitize_clipboard_output("-----BEGIN RSA PRIVATE KEY-----\nabc"), "[REDACTED_PRIVATE_KEY]");
         assert_eq!(sanitize_clipboard_output("sk-live-secret-123456"), "[REDACTED_API_SECRET]");

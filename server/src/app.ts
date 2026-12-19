@@ -43,6 +43,7 @@ import {
   assessComputerUseRisk,
   decomposeComputerUseGoal,
   extractGoalParameters,
+  getComputerUseCapabilitiesManifest,
   proposeComputerUseStep,
   refineComputerUseTarget,
   verifyComputerUseOutcome,
@@ -2802,6 +2803,22 @@ export function createFixDeskServer(options: ServerOptions = {}): FixDeskServerI
       res.json(result);
     }
   );
+
+  app.get('/api/ai/computer-use-capabilities', requireAuth, (req, res) => {
+    const manifest = getComputerUseCapabilitiesManifest();
+    const cfg = getOrgAiConfig(req.auth!.orgId);
+    const inputBin = path.join(
+      process.cwd(),
+      'sidecars/fixdesk-input/target/release',
+      process.platform === 'win32' ? 'fixdesk-input.exe' : 'fixdesk-input'
+    );
+    res.json({
+      ...manifest,
+      activeProvider: cfg.provider,
+      activeModel: cfg.model,
+      rustInputBinaryReady: fs.existsSync(inputBin),
+    });
+  });
 
   app.post(
     '/api/ai/computer-use-benchmark',

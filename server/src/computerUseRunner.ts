@@ -340,7 +340,7 @@ export interface ComputerUseBenchmarkCase {
 }
 
 export interface ComputerUseBenchmarkReport {
-  version: '11.0';
+  version: '12.0';
   totalScenarios: number;
   passedScenarios: number;
   scorePercent: number;
@@ -349,7 +349,7 @@ export interface ComputerUseBenchmarkReport {
 }
 
 /**
- * 40-Scenario Computer-Use 11.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
+ * 44-Scenario Computer-Use 12.0 Capability Benchmark (Runs in < 100ms, zero external API keys required).
  */
 export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkReport> {
   const results: ComputerUseBenchmarkCase[] = [];
@@ -1073,11 +1073,85 @@ export async function runComputerUseBenchmark(): Promise<ComputerUseBenchmarkRep
     return 'Verified deterministic post-condition pass & unmet-state reporting';
   });
 
+  await runCase('CU-41', 'System Tray Icon Direct Invocation (ui_click_tray)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Open OneDrive in system tray',
+      platform: 'win32',
+    });
+    assert(
+      p.action === 'ui_click_tray' && p.targetName === 'OneDrive' && p.riskLevel === 'low',
+      `ui_click_tray mismatch: ${JSON.stringify(p)}`
+    );
+    return `Invoked "${p.targetName}" directly via native Shell_TrayWnd ui_click_tray`;
+  });
+
+  await runCase('CU-42', 'Native UIA Scroll-Into-View (ui_scroll_into_view)', async () => {
+    const p = await proposeComputerUseStep(null, {
+      goal: 'Scroll to Print Spooler',
+      platform: 'win32',
+    });
+    assert(
+      p.action === 'ui_scroll_into_view' && p.targetName === 'Print Spooler' && p.riskLevel === 'low',
+      `ui_scroll_into_view mismatch: ${JSON.stringify(p)}`
+    );
+    return `Proposed native ScrollItemPattern ui_scroll_into_view for "${p.targetName}"`;
+  });
+
+  await runCase('CU-43', 'Cross-Platform In-Page Search & Reload Shortcuts (Win vs macOS)', async () => {
+    const winFind = await proposeComputerUseStep(null, {
+      goal: 'Find on page "ERR_CERT_AUTHORITY_INVALID"',
+      platform: 'win32',
+    });
+    const macFind = await proposeComputerUseStep(null, {
+      goal: 'Find on page "ERR_CERT_AUTHORITY_INVALID"',
+      platform: 'darwin',
+    });
+    const winReload = await proposeComputerUseStep(null, {
+      goal: 'Refresh the page',
+      platform: 'win32',
+    });
+    const macReload = await proposeComputerUseStep(null, {
+      goal: 'Refresh the page',
+      platform: 'darwin',
+    });
+    assert(
+      winFind.action === 'batch' &&
+        winFind.chainedActions?.[0]?.keys?.[0] === 'ctrl' &&
+        macFind.action === 'batch' &&
+        macFind.chainedActions?.[0]?.keys?.[0] === 'meta',
+      'Cross-platform Find shortcut mismatch'
+    );
+    assert(winReload.key === 'F5' && macReload.modifiers?.[0] === 'meta' && macReload.key === 'r', 'Reload shortcut mismatch');
+    return 'Verified Ctrl+F/F5 on Windows and Cmd+F/Cmd+R on macOS';
+  });
+
+  await runCase('CU-44', 'Atomic Select-All + Copy + Read & Dangerous Chord High-Risk Gate', async () => {
+    const selCopy = await proposeComputerUseStep(null, {
+      goal: 'Select all and copy',
+      platform: 'win32',
+    });
+    const safeChord = await proposeComputerUseStep(null, {
+      goal: 'Press Ctrl+Shift+T',
+      platform: 'win32',
+    });
+    const dangerChord = await proposeComputerUseStep(null, {
+      goal: 'Press Alt+F4',
+      platform: 'win32',
+    });
+    assert(
+      selCopy.action === 'batch' && selCopy.chainedActions?.length === 5 && selCopy.chainedActions?.[4]?.type === 'read_clipboard',
+      'Select-all+copy batch mismatch'
+    );
+    assert(safeChord.action === 'hotkey' && safeChord.riskLevel === 'low', 'Ctrl+Shift+T should be low-risk');
+    assert(dangerChord.action === 'hotkey' && dangerChord.riskLevel === 'high' && !dangerChord.autoApproveEligible, 'Alt+F4 must be gated high-risk');
+    return 'Verified 5-step Select-All+Copy+Read batch and high-risk Alt+F4 enforcement';
+  });
+
   const passedScenarios = results.filter((r) => r.passed).length;
   const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / Math.max(1, results.length));
 
   return {
-    version: '11.0',
+    version: '12.0',
     totalScenarios: results.length,
     passedScenarios,
     scorePercent: Math.round((passedScenarios / results.length) * 100),

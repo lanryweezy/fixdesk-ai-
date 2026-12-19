@@ -43,6 +43,8 @@ interface PendingComputerUseProposal {
     | 'ui_select'
     | 'ui_read_value'
     | 'ui_expand_tree'
+    | 'ui_scroll_into_view'
+    | 'ui_click_tray'
     | 'read_clipboard'
     | 'paste_text'
     | 'wait_for_ui'
@@ -1331,6 +1333,18 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
           targetName: p.targetName || p.snappedElement,
         });
         summary = `UI_EXPAND_TREE "${p.targetName || p.snappedElement}"`;
+      } else if (p.action === 'ui_scroll_into_view' && (p.targetName || p.snappedElement)) {
+        sendCommand('robot-input-action', {
+          type: 'ui_scroll_into_view',
+          targetName: p.targetName || p.snappedElement,
+        });
+        summary = `UI_SCROLL_INTO_VIEW "${p.targetName || p.snappedElement}"`;
+      } else if (p.action === 'ui_click_tray' && (p.targetName || p.snappedElement)) {
+        sendCommand('robot-input-action', {
+          type: 'ui_click_tray',
+          targetName: p.targetName || p.snappedElement,
+        });
+        summary = `UI_CLICK_TRAY "${p.targetName || p.snappedElement}"`;
       } else if (p.action === 'read_clipboard') {
         sendCommand('robot-input-action', {
           type: 'read_clipboard',
@@ -2109,10 +2123,10 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                    Computer-Use 11.0 Co-Pilot
+                    Computer-Use 12.0 Co-Pilot
                   </div>
                   <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] mt-0.5">
-                    Tree/tab nav, semantic drag/slider, hover, redacted clipboard read, post-condition assertions, 26 Rust primitives & 40-scenario verifier.
+                    System tray, scroll-into-view, cross-OS shortcuts, tree/tab/drag/slider, file dialogs, 30 Rust actions & 44-scenario verifier.
                   </p>
                 </div>
                 <select
@@ -2202,7 +2216,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                         const report = await apiClient.runComputerUseBenchmark();
                         setCuBenchmark(report);
                         addToast(
-                          `Computer-Use 11.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
+                          `Computer-Use 12.0 Benchmark: ${report.passedScenarios}/${report.totalScenarios} (${report.scorePercent}%)`,
                           report.scorePercent === 100 ? 'success' : 'info'
                         );
                       } catch (err) {
@@ -2213,7 +2227,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                     }}
                     className="px-1.5 py-0.5 rounded border border-[#E6E5E0] dark:border-[#26262B] bg-white dark:bg-[#131316] text-[#111113] dark:text-[#F4F4F5] disabled:opacity-40"
                   >
-                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 11.0'}
+                    {isRunningCuBenchmark ? 'Testing...' : 'Verify CU 12.0'}
                   </button>
                 </div>
 
@@ -2244,7 +2258,7 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ ticketId }
                   <div className="pt-1 border-t border-[#E6E5E0] dark:border-[#26262B] space-y-1">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        CU 11.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
+                        CU 12.0 Score: {cuBenchmark.passedScenarios}/{cuBenchmark.totalScenarios} ({cuBenchmark.scorePercent}%)
                       </span>
                       <button
                         type="button"
